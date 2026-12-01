@@ -364,6 +364,10 @@ fn workspace_shortcuts(
                     "Toggle modulators pane"
                 ),
                 keyboard_row(ShortcutAction::ToggleClipsPane, "Toggle clips pane"),
+                keyboard_row(
+                    ShortcutAction::ToggleClipGroove,
+                    "Toggle selected clip groove"
+                ),
                 keyboard_row(ShortcutAction::ToggleCutIndicator, "Toggle cut indicator"),
                 keyboard_row(ShortcutAction::CreateMarker, "Create marker at playhead"),
                 keyboard_row(

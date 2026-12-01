@@ -265,6 +265,9 @@ impl Maolan {
             if self.clip_rename.is_open() {
                 return self.wrap_with_log_window(self.clip_rename.view());
             }
+            if self.clip_groove.is_open() {
+                return self.wrap_with_log_window(self.clip_groove.view());
+            }
             if self.track_rename.is_open() {
                 return self.wrap_with_log_window(self.track_rename.view());
             }

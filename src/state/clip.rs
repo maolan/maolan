@@ -23,6 +23,8 @@ pub struct AudioClip {
     #[serde(default)]
     pub reversed: bool,
     #[serde(default)]
+    pub groove: Option<maolan_engine::groove::GrooveSettings>,
+    #[serde(default)]
     pub gain_db: f32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edit_actions: Vec<AudioEditAction>,
@@ -97,6 +99,8 @@ pub struct MIDIClip {
     pub muted: bool,
     #[serde(default)]
     pub reversed: bool,
+    #[serde(default)]
+    pub groove: Option<maolan_engine::groove::GrooveSettings>,
     #[serde(skip)]
     pub max_length_samples: usize,
     #[serde(default)]
@@ -178,6 +182,28 @@ mod tests {
         let restored: AudioClip = serde_json::from_value(value).expect("deserialize");
 
         assert_eq!(restored.plugin_graph_json, clip.plugin_graph_json);
+    }
+
+    #[test]
+    fn clip_grooves_serde_round_trip() {
+        let audio = AudioClip {
+            groove: Some(maolan_engine::groove::GrooveSettings::default()),
+            ..AudioClip::default()
+        };
+        let midi = MIDIClip {
+            groove: Some(maolan_engine::groove::GrooveSettings::default()),
+            ..MIDIClip::default()
+        };
+
+        let restored_audio: AudioClip =
+            serde_json::from_value(serde_json::to_value(&audio).expect("serialize audio"))
+                .expect("deserialize audio");
+        let restored_midi: MIDIClip =
+            serde_json::from_value(serde_json::to_value(&midi).expect("serialize midi"))
+                .expect("deserialize midi");
+
+        assert_eq!(restored_audio.groove, audio.groove);
+        assert_eq!(restored_midi.groove, midi.groove);
     }
 
     #[test]

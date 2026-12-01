@@ -550,6 +550,7 @@ impl Maolan {
                             input_channel,
                             muted,
                             reversed,
+                            groove,
                             gain_db,
                             peaks_file,
                             kind,
@@ -637,6 +638,7 @@ impl Maolan {
                                             input_channel: *input_channel,
                                             muted: *muted,
                                             reversed: *reversed,
+                                            groove: groove.clone(),
                                             gain_db: *gain_db,
                                             edit_actions: Vec::new(),
                                             max_length_samples,
@@ -692,6 +694,7 @@ impl Maolan {
                                             input_channel: *input_channel,
                                             muted: *muted,
                                             reversed: *reversed,
+                                            groove: groove.clone(),
                                             max_length_samples,
                                             take_lane_override: None,
                                             take_lane_pinned: false,
@@ -897,6 +900,30 @@ impl Maolan {
                                             clip.reversed = *reversed;
                                         }
                                         refresh_midi_clip_previews = true;
+                                    }
+                                }
+                            }
+                        }
+                        Action::SetClipGroove {
+                            track_name,
+                            clip_index,
+                            kind,
+                            groove,
+                        } => {
+                            let mut state = self.state.write().expect("state lock poisoned");
+                            if let Some(track) =
+                                state.tracks.iter_mut().find(|t| &t.name == track_name)
+                            {
+                                match kind {
+                                    Kind::Audio => {
+                                        if let Some(clip) = track.audio.clips.get_mut(*clip_index) {
+                                            clip.groove = groove.clone();
+                                        }
+                                    }
+                                    Kind::MIDI => {
+                                        if let Some(clip) = track.midi.clips.get_mut(*clip_index) {
+                                            clip.groove = groove.clone();
+                                        }
                                     }
                                 }
                             }

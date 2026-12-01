@@ -482,6 +482,9 @@ fn push_track_restore_actions(actions: &mut Vec<Action>, track: &Value) -> Resul
                         .get("reversed")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
+                    groove: clip
+                        .get("groove")
+                        .and_then(|value| serde_json::from_value(value.clone()).ok()),
                     gain_db: clip.get("gain_db").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                     peaks_file: clip
                         .get("peaks_file")
@@ -598,6 +601,9 @@ fn push_track_restore_actions(actions: &mut Vec<Action>, track: &Value) -> Resul
                         .get("reversed")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
+                    groove: clip
+                        .get("groove")
+                        .and_then(|value| serde_json::from_value(value.clone()).ok()),
                     gain_db: clip.get("gain_db").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                     peaks_file: None,
                     kind: Kind::MIDI,
@@ -760,6 +766,9 @@ fn parse_audio_clip_data(clip: &Value) -> Result<AudioClipData, String> {
             .get("reversed")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        groove: clip
+            .get("groove")
+            .and_then(|value| serde_json::from_value(value.clone()).ok()),
         gain_db: clip.get("gain_db").and_then(Value::as_f64).unwrap_or(0.0) as f32,
         peaks_file: clip
             .get("peaks_file")
@@ -846,6 +855,9 @@ fn parse_midi_clip_data(clip: &Value) -> Result<MidiClipData, String> {
             .get("reversed")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        groove: clip
+            .get("groove")
+            .and_then(|value| serde_json::from_value(value.clone()).ok()),
         grouped_clips: Vec::new(),
     };
     if let Some(children) = clip.get("grouped_clips").and_then(Value::as_array) {

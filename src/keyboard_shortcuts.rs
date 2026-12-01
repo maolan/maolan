@@ -39,6 +39,7 @@ pub enum ShortcutAction {
     QuantizeSelectedNotes,
     HumanizeSelectedNotes,
     GrooveSelectedNotes,
+    ToggleClipGroove,
     ToggleTransport,
     ToggleMetronome,
     PauseTransport,
@@ -53,7 +54,7 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 43] = [
         Self::NewSession,
         Self::OpenSession,
         Self::SaveSession,
@@ -85,6 +86,7 @@ impl ShortcutAction {
         Self::QuantizeSelectedNotes,
         Self::HumanizeSelectedNotes,
         Self::GrooveSelectedNotes,
+        Self::ToggleClipGroove,
         Self::ToggleTransport,
         Self::ToggleMetronome,
         Self::PauseTransport,
@@ -129,6 +131,7 @@ impl ShortcutAction {
             Self::QuantizeSelectedNotes => Message::PianoQuantizeSelectedNotes,
             Self::HumanizeSelectedNotes => Message::PianoHumanizeSelectedNotes,
             Self::GrooveSelectedNotes => Message::PianoGrooveSelectedNotes,
+            Self::ToggleClipGroove => Message::ClipGrooveToggleSelected,
             Self::ToggleTransport => Message::ToggleTransport,
             Self::ToggleMetronome => Message::ToggleMetronome,
             Self::PauseTransport => Message::TransportPause,
@@ -312,7 +315,7 @@ pub fn default_binding(action: ShortcutAction) -> ShortcutBinding {
         Action::HumanizeSelectedNotes => {
             ShortcutBinding::new(Key::Character("h".into()), false, false)
         }
-        Action::GrooveSelectedNotes => {
+        Action::GrooveSelectedNotes | Action::ToggleClipGroove => {
             ShortcutBinding::new(Key::Character("g".into()), false, false)
         }
         Action::ToggleTransport => ShortcutBinding::new(Key::Space, false, false),
@@ -360,7 +363,9 @@ fn shortcut_priority(current_view: crate::state::View) -> Vec<ShortcutAction> {
 
     let mut actions = Vec::new();
     if matches!(current_view, crate::state::View::Piano) {
-        actions.push(Action::CloseMidiEditor);
+        actions.extend([Action::CloseMidiEditor, Action::GrooveSelectedNotes]);
+    } else {
+        actions.push(Action::ToggleClipGroove);
     }
     if matches!(current_view, crate::state::View::Session) {
         actions.extend([
@@ -405,6 +410,7 @@ fn shortcut_priority(current_view: crate::state::View) -> Vec<ShortcutAction> {
         Action::QuantizeSelectedNotes,
         Action::HumanizeSelectedNotes,
         Action::GrooveSelectedNotes,
+        Action::ToggleClipGroove,
         Action::ToggleTransport,
         Action::ToggleMetronome,
         Action::JumpToStart,

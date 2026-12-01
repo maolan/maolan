@@ -1217,7 +1217,8 @@ impl Maolan {
         }
         if matches!(
             message,
-            Message::ClipRenameShow { .. }
+            Message::ClipGrooveShow { .. }
+                | Message::ClipRenameShow { .. }
                 | Message::ClipToggleFade { .. }
                 | Message::ClipSetMuted { .. }
                 | Message::ClipAssignToSessionSlot { .. }
@@ -1606,6 +1607,12 @@ impl Maolan {
             | Message::MarkerNameDelete
             | Message::MarkerNameCancel
             | Message::SelectClip { .. }
+            | Message::ClipGrooveShow { .. }
+            | Message::ClipGrooveToggleSelected
+            | Message::ClipGrooveImport
+            | Message::ClipGrooveImported(_)
+            | Message::ClipGrooveChanged(_)
+            | Message::ClipGrooveClose
             | Message::ClipRenameShow { .. }
             | Message::ClipRenameInput(_)
             | Message::ClipRenameConfirm
