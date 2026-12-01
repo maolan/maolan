@@ -1188,6 +1188,13 @@ pub struct MovingPlugin {
 }
 
 #[derive(Debug, Clone)]
+pub struct ClipGrooveDialog {
+    pub track_idx: String,
+    pub clip_idx: usize,
+    pub kind: Kind,
+}
+
+#[derive(Debug, Clone)]
 pub struct ClipRenameDialog {
     pub track_idx: String,
     pub clip_idx: usize,

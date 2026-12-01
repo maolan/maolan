@@ -722,6 +722,27 @@ mod tests {
     }
 
     #[test]
+    fn g_toggles_clip_groove_outside_piano_roll() {
+        let event = KeyEvent::KeyPressed {
+            key: Key::Character("g".into()),
+            modified_key: Key::Character("g".into()),
+            physical_key: keyboard::key::Physical::Code(keyboard::key::Code::KeyG),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::default(),
+            text: Some("g".into()),
+            repeat: false,
+        };
+        assert!(matches!(
+            keyboard_message(event.clone(), crate::state::View::Workspace),
+            Message::ClipGrooveToggleSelected
+        ));
+        assert!(matches!(
+            keyboard_message(event, crate::state::View::Piano),
+            Message::PianoGrooveSelectedNotes
+        ));
+    }
+
+    #[test]
     fn c_in_workspace_toggles_clips_pane() {
         let view = crate::state::View::Workspace;
         assert!(matches!(

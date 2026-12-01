@@ -1971,6 +1971,16 @@ pub enum Message {
     HWNPeriodsChanged(usize),
     HWSyncModeToggled(bool),
 
+    ClipGrooveShow {
+        track_idx: String,
+        clip_idx: usize,
+        kind: Kind,
+    },
+    ClipGrooveToggleSelected,
+    ClipGrooveImport,
+    ClipGrooveImported(Option<Result<maolan_engine::groove::GrooveSettings, String>>),
+    ClipGrooveChanged(Option<maolan_engine::groove::GrooveSettings>),
+    ClipGrooveClose,
     ClipRenameShow {
         track_idx: String,
         clip_idx: usize,

@@ -3510,6 +3510,9 @@ impl Maolan {
                             input_channel,
                             muted,
                             reversed: false,
+                            groove: clip
+                                .get("groove")
+                                .and_then(|value| serde_json::from_value(value.clone()).ok()),
                             gain_db: 0.0,
                             peaks_file: peaks_file.clone(),
                             kind: Kind::Audio,
@@ -3664,6 +3667,9 @@ impl Maolan {
                             input_channel,
                             muted,
                             reversed: false,
+                            groove: clip
+                                .get("groove")
+                                .and_then(|value| serde_json::from_value(value.clone()).ok()),
                             gain_db: 0.0,
                             peaks_file: None,
                             kind: Kind::MIDI,

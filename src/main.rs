@@ -3,6 +3,7 @@
 mod add_track;
 mod apply_template;
 mod audio_defaults;
+mod clip_groove;
 mod clip_rename;
 mod clips_pane;
 mod config;

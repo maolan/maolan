@@ -2246,6 +2246,14 @@ pub(super) fn clip_context_menu_overlay(
                     },
                 ),
                 crate::menu::menu_item(
+                    "Groove",
+                    Message::ClipGrooveShow {
+                        track_idx: track_idx.clone(),
+                        clip_idx,
+                        kind: Kind::Audio,
+                    },
+                ),
+                crate::menu::menu_item(
                     if muted { "Unmute" } else { "Mute" },
                     Message::ClipSetMuted {
                         track_idx: track_idx.clone(),
@@ -2326,6 +2334,14 @@ pub(super) fn clip_context_menu_overlay(
                 crate::menu::menu_item(
                     "Rename",
                     Message::ClipRenameShow {
+                        track_idx: track_idx.clone(),
+                        clip_idx,
+                        kind: Kind::MIDI,
+                    },
+                ),
+                crate::menu::menu_item(
+                    "Groove",
+                    Message::ClipGrooveShow {
                         track_idx: track_idx.clone(),
                         clip_idx,
                         kind: Kind::MIDI,

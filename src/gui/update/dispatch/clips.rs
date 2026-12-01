@@ -228,6 +228,78 @@ impl Maolan {
                 dragged.copy = state.copy_modifier();
                 self.drag.clip = Some(dragged);
             }
+            Message::ClipGrooveShow {
+                ref track_idx,
+                clip_idx,
+                kind,
+            } => {
+                self.clip_groove.open(crate::state::ClipGrooveDialog {
+                    track_idx: track_idx.clone(),
+                    clip_idx,
+                    kind,
+                });
+            }
+            Message::ClipGrooveToggleSelected => {
+                if self.clip_groove.is_open() {
+                    self.clip_groove.close();
+                } else {
+                    let state = self.state.read().expect("state lock poisoned");
+                    if state.selected_clips.len() == 1
+                        && let Some(clip) = state.selected_clips.iter().next()
+                    {
+                        self.clip_groove.open(crate::state::ClipGrooveDialog {
+                            track_idx: clip.track_idx.clone(),
+                            clip_idx: clip.clip_idx,
+                            kind: clip.kind,
+                        });
+                    }
+                }
+            }
+            Message::ClipGrooveImport => {
+                return Task::perform(
+                    async {
+                        let file = AsyncFileDialog::new()
+                            .set_title("Import Ableton groove")
+                            .add_filter("Ableton Groove", &["agr"])
+                            .pick_file()
+                            .await?;
+                        let bytes = file.read().await;
+                        Some(maolan_engine::groove::GrooveSettings::from_agr_bytes(
+                            &bytes,
+                        ))
+                    },
+                    Message::ClipGrooveImported,
+                );
+            }
+            Message::ClipGrooveImported(Some(Ok(groove))) => {
+                let Some(dialog) = self.clip_groove.dialog.clone() else {
+                    return Task::none();
+                };
+                return self.send(Action::SetClipGroove {
+                    track_name: dialog.track_idx,
+                    clip_index: dialog.clip_idx,
+                    kind: dialog.kind,
+                    groove: Some(groove),
+                });
+            }
+            Message::ClipGrooveImported(Some(Err(ref error))) => {
+                self.state.write().expect("state lock poisoned").message = error.clone();
+            }
+            Message::ClipGrooveImported(None) => {}
+            Message::ClipGrooveChanged(groove) => {
+                let Some(dialog) = self.clip_groove.dialog.clone() else {
+                    return Task::none();
+                };
+                return self.send(Action::SetClipGroove {
+                    track_name: dialog.track_idx,
+                    clip_index: dialog.clip_idx,
+                    kind: dialog.kind,
+                    groove,
+                });
+            }
+            Message::ClipGrooveClose => {
+                self.clip_groove.close();
+            }
             Message::ClipRenameShow {
                 ref track_idx,
                 clip_idx,
