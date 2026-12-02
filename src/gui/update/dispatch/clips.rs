@@ -237,6 +237,7 @@ impl Maolan {
                     track_idx: track_idx.clone(),
                     clip_idx,
                     kind,
+                    scene_index: None,
                 });
             }
             Message::ClipGrooveToggleSelected => {
@@ -251,7 +252,10 @@ impl Maolan {
                             track_idx: clip.track_idx.clone(),
                             clip_idx: clip.clip_idx,
                             kind: clip.kind,
+                            scene_index: None,
                         });
+                    } else {
+                        self.clip_groove.show();
                     }
                 }
             }
@@ -263,39 +267,87 @@ impl Maolan {
                             .add_filter("Ableton Groove", &["agr"])
                             .pick_file()
                             .await?;
-                        let bytes = file.read().await;
-                        Some(maolan_engine::groove::GrooveSettings::from_agr_bytes(
-                            &bytes,
-                        ))
+                        let library = crate::clip_groove::global_grooves_dir();
+                        let result = async {
+                            tokio::fs::create_dir_all(&library)
+                                .await
+                                .map_err(|error| error.to_string())?;
+                            let file_name = file
+                                .path()
+                                .file_name()
+                                .ok_or_else(|| "Groove file has no file name".to_string())?;
+                            let destination = library.join(file_name);
+                            if file.path() != destination {
+                                tokio::fs::copy(file.path(), &destination)
+                                    .await
+                                    .map_err(|error| error.to_string())?;
+                            }
+                            let bytes = tokio::fs::read(&destination)
+                                .await
+                                .map_err(|error| error.to_string())?;
+                            maolan_engine::groove::GrooveSettings::from_agr_bytes(&bytes)
+                        }
+                        .await;
+                        Some(result)
                     },
                     Message::ClipGrooveImported,
                 );
             }
+            Message::ClipGrooveLibrarySelected(ref path) => {
+                let result = std::fs::read(path)
+                    .map_err(|error| error.to_string())
+                    .and_then(|bytes| {
+                        maolan_engine::groove::GrooveSettings::from_agr_bytes(&bytes)
+                    });
+                return self.update(Message::ClipGrooveImported(Some(result)));
+            }
             Message::ClipGrooveImported(Some(Ok(groove))) => {
-                let Some(dialog) = self.clip_groove.dialog.clone() else {
+                let dialog = self
+                    .clip_groove
+                    .target_dialog(&self.state.read().expect("state lock poisoned"));
+                let Some(dialog) = dialog else {
                     return Task::none();
                 };
-                return self.send(Action::SetClipGroove {
-                    track_name: dialog.track_idx,
-                    clip_index: dialog.clip_idx,
-                    kind: dialog.kind,
-                    groove: Some(groove),
-                });
+                return if let Some(scene_index) = dialog.scene_index {
+                    self.send(Action::TrackSetSessionSlotGroove {
+                        track_name: dialog.track_idx,
+                        scene_index,
+                        groove: Some(groove),
+                    })
+                } else {
+                    self.send(Action::SetClipGroove {
+                        track_name: dialog.track_idx,
+                        clip_index: dialog.clip_idx,
+                        kind: dialog.kind,
+                        groove: Some(groove),
+                    })
+                };
             }
             Message::ClipGrooveImported(Some(Err(ref error))) => {
                 self.state.write().expect("state lock poisoned").message = error.clone();
             }
             Message::ClipGrooveImported(None) => {}
             Message::ClipGrooveChanged(groove) => {
-                let Some(dialog) = self.clip_groove.dialog.clone() else {
+                let dialog = self
+                    .clip_groove
+                    .target_dialog(&self.state.read().expect("state lock poisoned"));
+                let Some(dialog) = dialog else {
                     return Task::none();
                 };
-                return self.send(Action::SetClipGroove {
-                    track_name: dialog.track_idx,
-                    clip_index: dialog.clip_idx,
-                    kind: dialog.kind,
-                    groove,
-                });
+                return if let Some(scene_index) = dialog.scene_index {
+                    self.send(Action::TrackSetSessionSlotGroove {
+                        track_name: dialog.track_idx,
+                        scene_index,
+                        groove,
+                    })
+                } else {
+                    self.send(Action::SetClipGroove {
+                        track_name: dialog.track_idx,
+                        clip_index: dialog.clip_idx,
+                        kind: dialog.kind,
+                        groove,
+                    })
+                };
             }
             Message::ClipGrooveClose => {
                 self.clip_groove.close();

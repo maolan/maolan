@@ -714,6 +714,7 @@ impl Maolan {
                                 {
                                     slot.clip = Some(crate::state::SlotClipRef {
                                         clip_id: clip_id.clone(),
+                                        groove: None,
                                         launch_mode: crate::state::LaunchMode::Toggle,
                                         launch_quantization: crate::state::LaunchQuantization::Bar,
                                         loop_enabled: true,
@@ -926,6 +927,20 @@ impl Maolan {
                                         }
                                     }
                                 }
+                            }
+                        }
+                        Action::TrackSetSessionSlotGroove {
+                            track_name,
+                            scene_index,
+                            groove,
+                        } => {
+                            let mut state = self.state.write().expect("state lock poisoned");
+                            if let Some(clip) = state
+                                .session
+                                .slot_mut(track_name, *scene_index)
+                                .and_then(|slot| slot.clip.as_mut())
+                            {
+                                clip.groove = groove.clone();
                             }
                         }
                         Action::SetClipFade {

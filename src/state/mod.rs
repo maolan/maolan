@@ -1192,6 +1192,7 @@ pub struct ClipGrooveDialog {
     pub track_idx: String,
     pub clip_idx: usize,
     pub kind: Kind,
+    pub scene_index: Option<usize>,
 }
 
 #[derive(Debug, Clone)]

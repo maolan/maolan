@@ -39,6 +39,8 @@ pub enum LaunchQuantization {
 pub struct SlotClipRef {
     pub clip_id: String,
     #[serde(default)]
+    pub groove: Option<maolan_engine::groove::GrooveSettings>,
+    #[serde(default)]
     pub launch_mode: LaunchMode,
     #[serde(default)]
     pub launch_quantization: LaunchQuantization,
@@ -293,6 +295,7 @@ mod tests {
         matrix.ensure_track_slots("track 1");
         matrix.slot_mut("track 1", 0).unwrap().clip = Some(SlotClipRef {
             clip_id: "clip-1".to_string(),
+            groove: None,
             launch_mode: LaunchMode::Toggle,
             launch_quantization: LaunchQuantization::Bar,
             loop_enabled: true,
@@ -317,6 +320,7 @@ mod tests {
         matrix.ensure_track_slots("track 1");
         matrix.slot_mut("track 1", 0).unwrap().clip = Some(SlotClipRef {
             clip_id: "clip-1".to_string(),
+            groove: Some(maolan_engine::groove::GrooveSettings::default()),
             launch_mode: LaunchMode::Repeat,
             launch_quantization: LaunchQuantization::TwoBars,
             loop_enabled: false,
@@ -328,6 +332,7 @@ mod tests {
         assert_eq!(restored.scenes.len(), matrix.scenes.len());
         let clip_ref = restored.slot("track 1", 0).unwrap().clip.as_ref().unwrap();
         assert_eq!(clip_ref.clip_id, "clip-1");
+        assert!(clip_ref.groove.is_some());
         assert_eq!(clip_ref.launch_mode, LaunchMode::Repeat);
         assert_eq!(clip_ref.launch_quantization, LaunchQuantization::TwoBars);
         assert!(!clip_ref.loop_enabled);
@@ -355,6 +360,7 @@ mod tests {
 
         slot.clip = Some(SlotClipRef {
             clip_id: "clip-1".to_string(),
+            groove: None,
             launch_mode: LaunchMode::Toggle,
             launch_quantization: LaunchQuantization::Bar,
             loop_enabled: true,
@@ -394,6 +400,7 @@ mod tests {
         matrix.ensure_track_slots("track 1");
         matrix.slot_mut("track 1", 0).unwrap().clip = Some(SlotClipRef {
             clip_id: "clip-1".to_string(),
+            groove: None,
             launch_mode: LaunchMode::Toggle,
             launch_quantization: LaunchQuantization::Bar,
             loop_enabled: true,
@@ -423,6 +430,7 @@ mod tests {
         matrix.ensure_track_slots("track 1");
         matrix.slot_mut("track 1", 0).unwrap().clip = Some(SlotClipRef {
             clip_id: "clip-1".to_string(),
+            groove: None,
             launch_mode: LaunchMode::Toggle,
             launch_quantization: LaunchQuantization::Bar,
             loop_enabled: true,
@@ -455,6 +463,7 @@ mod tests {
         matrix.ensure_track_slots("track 1");
         matrix.slot_mut("track 1", 0).unwrap().clip = Some(SlotClipRef {
             clip_id: "clip-1".to_string(),
+            groove: None,
             launch_mode: LaunchMode::Toggle,
             launch_quantization: LaunchQuantization::Bar,
             loop_enabled: true,

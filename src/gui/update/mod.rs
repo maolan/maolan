@@ -2944,6 +2944,7 @@ impl Maolan {
             };
             slot.clip = Some(crate::state::SlotClipRef {
                 clip_id: clip_id.clone(),
+                groove: None,
                 launch_mode: crate::state::LaunchMode::Toggle,
                 launch_quantization: crate::state::LaunchQuantization::Bar,
                 loop_enabled: true,

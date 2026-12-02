@@ -347,6 +347,7 @@ mod tests {
     fn slot_ref(clip_id: &str) -> SlotClipRef {
         SlotClipRef {
             clip_id: clip_id.to_string(),
+            groove: None,
             launch_mode: crate::state::LaunchMode::Toggle,
             launch_quantization: crate::state::LaunchQuantization::Bar,
             loop_enabled: true,

@@ -1701,6 +1701,7 @@ impl Maolan {
             pending_clap_refs: clap_refs.clone(),
             pending_state_refs: Default::default(),
             copied_files: HashMap::new(),
+            groove_count: 0,
             finish: CollectResourceFinish::SaveTrackTemplate {
                 track_name: track_name.to_string(),
                 path,
@@ -1799,6 +1800,7 @@ impl Maolan {
         fs::create_dir_all(session_root.join("data"))?;
         fs::create_dir_all(session_root.join("audio"))?;
         fs::create_dir_all(session_root.join("midi"))?;
+        fs::create_dir_all(session_root.join("grooves"))?;
         fs::create_dir_all(session_root.join("peaks"))?;
         fs::create_dir_all(session_root.join("pitch"))?;
         {
@@ -4110,6 +4112,11 @@ impl Maolan {
                             track_name: track_name.clone(),
                             scene_index,
                             clip_id: Some(clip_ref.clip_id.clone()),
+                        });
+                        restore_actions.push(Action::TrackSetSessionSlotGroove {
+                            track_name: track_name.clone(),
+                            scene_index,
+                            groove: clip_ref.groove.clone(),
                         });
                     }
                     // Marks are synced for clipless slots as well: a stop or

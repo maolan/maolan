@@ -1610,6 +1610,7 @@ impl Maolan {
             | Message::ClipGrooveShow { .. }
             | Message::ClipGrooveToggleSelected
             | Message::ClipGrooveImport
+            | Message::ClipGrooveLibrarySelected(_)
             | Message::ClipGrooveImported(_)
             | Message::ClipGrooveChanged(_)
             | Message::ClipGrooveClose

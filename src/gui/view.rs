@@ -265,9 +265,6 @@ impl Maolan {
             if self.clip_rename.is_open() {
                 return self.wrap_with_log_window(self.clip_rename.view());
             }
-            if self.clip_groove.is_open() {
-                return self.wrap_with_log_window(self.clip_groove.view());
-            }
             if self.track_rename.is_open() {
                 return self.wrap_with_log_window(self.track_rename.view());
             }
@@ -1002,6 +999,15 @@ impl Maolan {
                             .width(Length::Fill)
                             .height(Length::Fill)
                             .into();
+                    }
+                    if self.clip_groove.is_open() {
+                        view = row![
+                            container(view).width(Length::Fill),
+                            self.clip_groove.view(self.session_dir.as_deref())
+                        ]
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into();
                     }
                     content = content.push(view);
                     if self.transfer.import_in_progress {
