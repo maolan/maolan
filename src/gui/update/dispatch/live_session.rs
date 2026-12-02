@@ -533,6 +533,7 @@ impl Maolan {
                                 {
                                     slot.clip = Some(crate::state::SlotClipRef {
                                         clip_id: clip_id.clone(),
+                                        groove: None,
                                         launch_mode: crate::state::LaunchMode::Toggle,
                                         launch_quantization: crate::state::LaunchQuantization::Bar,
                                         loop_enabled: true,
@@ -654,7 +655,7 @@ impl Maolan {
                         input_channel: clip.input_channel,
                         muted: clip.muted,
                         reversed: clip.reversed,
-                        groove: clip.groove.clone(),
+                        groove: clip_ref.groove.clone(),
                         gain_db: clip.gain_db,
                         peaks_file: clip.peaks_file.clone(),
                         kind: Kind::Audio,
@@ -700,7 +701,7 @@ impl Maolan {
                         input_channel: clip.input_channel,
                         muted: clip.muted,
                         reversed: clip.reversed,
-                        groove: clip.groove.clone(),
+                        groove: clip_ref.groove.clone(),
                         gain_db: 0.0,
                         peaks_file: None,
                         kind: Kind::MIDI,
@@ -1098,9 +1099,14 @@ impl Maolan {
                 clip_id: None,
             }));
             self.try_send_engine(EngineMessage::Request(Action::TrackSetSessionSlot {
-                track_name: to.0,
+                track_name: to.0.clone(),
                 scene_index: to.1,
                 clip_id: Some(clip_ref.clip_id),
+            }));
+            self.try_send_engine(EngineMessage::Request(Action::TrackSetSessionSlotGroove {
+                track_name: to.0,
+                scene_index: to.1,
+                groove: clip_ref.groove,
             }));
         }
     }
@@ -1124,7 +1130,7 @@ impl Maolan {
                 "No empty slot to duplicate the clip reference into".to_string();
             return;
         };
-        let clip_id = {
+        let clip_ref = {
             let mut state = self.state.write().expect("state lock poisoned");
             if !state
                 .session
@@ -1135,15 +1141,19 @@ impl Maolan {
                 state
                     .session
                     .slot(&to_track, to_scene)
-                    .and_then(|slot| slot.clip.as_ref())
-                    .map(|clip_ref| clip_ref.clip_id.clone())
+                    .and_then(|slot| slot.clip.clone())
             }
         };
-        if let Some(clip_id) = clip_id {
+        if let Some(clip_ref) = clip_ref {
             self.try_send_engine(EngineMessage::Request(Action::TrackSetSessionSlot {
+                track_name: to_track.clone(),
+                scene_index: to_scene,
+                clip_id: Some(clip_ref.clip_id),
+            }));
+            self.try_send_engine(EngineMessage::Request(Action::TrackSetSessionSlotGroove {
                 track_name: to_track,
                 scene_index: to_scene,
-                clip_id: Some(clip_id),
+                groove: clip_ref.groove,
             }));
         }
         let _ = scene_count;
@@ -1230,6 +1240,7 @@ impl Maolan {
                     if let Some(slot) = slots.get_mut(scene_index) {
                         slot.clip = Some(crate::state::SlotClipRef {
                             clip_id: clip_id.clone(),
+                            groove: None,
                             launch_mode: crate::state::LaunchMode::Toggle,
                             launch_quantization: crate::state::LaunchQuantization::Bar,
                             loop_enabled: true,
@@ -1354,6 +1365,22 @@ impl Maolan {
                 {
                     continue;
                 }
+                let slot_groove = state
+                    .session
+                    .slot(&completed.track_name, completed.scene_index)
+                    .and_then(|slot| slot.clip.as_ref())
+                    .filter(|clip| clip.clip_id == completed.clip_id)
+                    .or_else(|| {
+                        state
+                            .session
+                            .slots
+                            .get(&completed.track_name)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|slot| slot.clip.as_ref())
+                            .find(|clip| clip.clip_id == completed.clip_id)
+                    })
+                    .and_then(|clip| clip.groove.clone());
                 if let Some(clip) = track
                     .audio
                     .clips
@@ -1366,16 +1393,17 @@ impl Maolan {
                             .find(|clip| clip.id == completed.clip_id)
                     })
                 {
-                    candidates.push((
-                        key,
-                        Self::audio_clip_add_action(
-                            &completed.clip_id,
-                            &completed.track_name,
-                            clip,
-                            completed.start_sample,
-                            completed.length_samples,
-                        ),
-                    ));
+                    let mut action = Self::audio_clip_add_action(
+                        &completed.clip_id,
+                        &completed.track_name,
+                        clip,
+                        completed.start_sample,
+                        completed.length_samples,
+                    );
+                    if let Action::AddClip { groove, .. } = &mut action {
+                        *groove = slot_groove.clone();
+                    }
+                    candidates.push((key, action));
                 } else if let Some(clip) = track
                     .midi
                     .clips
@@ -1388,16 +1416,17 @@ impl Maolan {
                             .find(|clip| clip.id == completed.clip_id)
                     })
                 {
-                    candidates.push((
-                        key,
-                        Self::midi_clip_add_action(
-                            &completed.clip_id,
-                            &completed.track_name,
-                            clip,
-                            completed.start_sample,
-                            completed.length_samples,
-                        ),
-                    ));
+                    let mut action = Self::midi_clip_add_action(
+                        &completed.clip_id,
+                        &completed.track_name,
+                        clip,
+                        completed.start_sample,
+                        completed.length_samples,
+                    );
+                    if let Action::AddClip { groove, .. } = &mut action {
+                        *groove = slot_groove;
+                    }
+                    candidates.push((key, action));
                 }
             }
         }

@@ -654,6 +654,7 @@ pub(crate) struct CollectToSessionOperation {
     pending_clap_refs: HashSet<PluginInstanceRef>,
     pending_state_refs: HashSet<PluginInstanceRef>,
     copied_files: HashMap<PathBuf, String>,
+    groove_count: usize,
     finish: CollectResourceFinish,
 }
 
@@ -2503,6 +2504,8 @@ impl Maolan {
         let data_dir = session_root.join("data");
         std::fs::create_dir_all(&data_dir)
             .map_err(|e| format!("Failed to create data directory: {e}"))?;
+        let groove_count = crate::clip_groove::consolidate_grooves(&session_root)
+            .map_err(|error| format!("Failed to collect groove templates: {error}"))?;
 
         let mut clap_refs: Vec<PluginInstanceRef> = Vec::new();
         let mut lv2_refs: Vec<PluginInstanceRef> = Vec::new();
@@ -2557,7 +2560,13 @@ impl Maolan {
         }
 
         if clap_refs.is_empty() && lv2_refs.is_empty() {
-            return Ok("No CLAP or LV2 plugins to collect".to_string());
+            return if groove_count == 0 {
+                Ok("No plugin resources or groove templates to collect".to_string())
+            } else {
+                Ok(format!(
+                    "Collected {groove_count} groove template(s) into grooves/"
+                ))
+            };
         }
 
         let mut pending_clap_refs = HashSet::new();
@@ -2571,6 +2580,7 @@ impl Maolan {
             pending_clap_refs,
             pending_state_refs: HashSet::new(),
             copied_files: HashMap::new(),
+            groove_count,
             finish: CollectResourceFinish::SaveSession,
         });
 
@@ -2749,11 +2759,17 @@ impl Maolan {
         };
 
         let copied_count = op.copied_files.len();
-        let message = if copied_count == 0 {
+        let mut message = if copied_count == 0 {
             "No external CLAP files needed collecting".to_string()
         } else {
             format!("Collected {copied_count} plugin file(s) into data/")
         };
+        if op.groove_count > 0 {
+            message.push_str(&format!(
+                "; collected {} groove template(s) into grooves/",
+                op.groove_count
+            ));
+        }
 
         if !op.copied_files.is_empty() {
             self.rewrite_collected_plugin_state_paths(&op.session_root, &op.copied_files);
@@ -9157,6 +9173,7 @@ mod tests {
         matrix.ensure_track_slots("Track");
         matrix.slot_mut("Track", 0).unwrap().clip = Some(crate::state::SlotClipRef {
             clip_id: "clip-1".to_string(),
+            groove: None,
             launch_mode: crate::state::LaunchMode::Toggle,
             launch_quantization: crate::state::LaunchQuantization::Bar,
             loop_enabled: true,
@@ -9941,6 +9958,7 @@ mod tests {
                 .expect("scene 1 slot exists");
             slot.clip = Some(crate::state::SlotClipRef {
                 clip_id: "clip-1".to_string(),
+                groove: None,
                 launch_mode: crate::state::LaunchMode::default(),
                 launch_quantization: crate::state::LaunchQuantization::default(),
                 loop_enabled: true,

@@ -1978,6 +1978,7 @@ pub enum Message {
     },
     ClipGrooveToggleSelected,
     ClipGrooveImport,
+    ClipGrooveLibrarySelected(std::path::PathBuf),
     ClipGrooveImported(Option<Result<maolan_engine::groove::GrooveSettings, String>>),
     ClipGrooveChanged(Option<maolan_engine::groove::GrooveSettings>),
     ClipGrooveClose,

@@ -812,6 +812,7 @@ mod tests {
         if let Some(slot) = session.slot_mut("Track 1", 0) {
             slot.clip = Some(crate::state::SlotClipRef {
                 clip_id,
+                groove: None,
                 launch_mode: crate::state::LaunchMode::Toggle,
                 launch_quantization: crate::state::LaunchQuantization::Bar,
                 loop_enabled: true,
@@ -968,6 +969,7 @@ mod tests {
         if let Some(slot) = session.slot_mut("Track 1", 0) {
             slot.clip = Some(crate::state::SlotClipRef {
                 clip_id: clip_id.clone(),
+                groove: None,
                 launch_mode: crate::state::LaunchMode::Toggle,
                 launch_quantization: crate::state::LaunchQuantization::Bar,
                 loop_enabled: true,
