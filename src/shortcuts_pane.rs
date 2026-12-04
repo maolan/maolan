@@ -291,7 +291,7 @@ fn session_shortcuts(
             vec![
                 keyboard_row(ShortcutAction::ShowWorkspace, "Show Workspace view"),
                 keyboard_row(ShortcutAction::ShowConnections, "Show Connections view"),
-                keyboard_row(ShortcutAction::ShowMixer, "Show Mixer view"),
+                keyboard_row(ShortcutAction::ShowMixer, "Show MixOSC interface"),
                 keyboard_row(ShortcutAction::ShowSession, "Show Session view"),
                 keyboard_row(
                     ShortcutAction::SessionNavLaunch,
@@ -342,7 +342,7 @@ fn workspace_shortcuts(
             vec![
                 keyboard_row(ShortcutAction::ShowWorkspace, "Show Workspace view"),
                 keyboard_row(ShortcutAction::ShowConnections, "Show Connections view"),
-                keyboard_row(ShortcutAction::ShowMixer, "Show Mixer view"),
+                keyboard_row(ShortcutAction::ShowMixer, "Show MixOSC interface"),
                 keyboard_row(ShortcutAction::ShowSession, "Show Session view"),
                 keyboard_row(ShortcutAction::NewSession, "New session"),
                 keyboard_row(ShortcutAction::OpenSession, "Open session"),

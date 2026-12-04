@@ -1583,7 +1583,7 @@ pub enum Message {
     Workspace,
     Connections,
     Mixer,
-    X32,
+    MixOSC,
     Session,
     ToggleMixerVisibility,
     ToggleTracksVisibility,

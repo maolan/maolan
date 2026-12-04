@@ -1449,7 +1449,7 @@ impl Maolan {
             | Message::ToggleTracksVisibility
             | Message::ToggleEditorVisibility
             | Message::ToggleToolbarVisibility
-            | Message::X32
+            | Message::MixOSC
             | Message::Session
             | Message::ToggleLogVisibility
             | Message::ToggleWaveformLogScale

@@ -662,7 +662,7 @@ mod tests {
         let cases = [
             ("1", keyboard::key::Code::Digit1, Message::Workspace),
             ("2", keyboard::key::Code::Digit2, Message::Connections),
-            ("3", keyboard::key::Code::Digit3, Message::Mixer),
+            ("3", keyboard::key::Code::Digit3, Message::MixOSC),
             ("4", keyboard::key::Code::Digit4, Message::Session),
         ];
         for (key, code, expected) in cases {
