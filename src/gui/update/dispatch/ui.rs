@@ -439,7 +439,7 @@ impl Maolan {
             Message::ToggleToolbarVisibility => {
                 self.ui.toolbar_visible = !self.ui.toolbar_visible;
             }
-            Message::X32 => {
+            Message::MixOSC => {
                 let mut state = self.state.write().expect("state lock poisoned");
                 state.view = crate::state::View::X32;
             }

@@ -444,7 +444,7 @@ impl Toolbar {
             with_tooltip(
                 button(sliders_vertical())
                     .style(Self::button_style(true, false, Color::TRANSPARENT))
-                    .on_press(Message::X32)
+                    .on_press(Message::MixOSC)
                     .into(),
                 "Mixer control",
             ),

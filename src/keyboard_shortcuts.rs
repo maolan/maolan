@@ -126,7 +126,7 @@ impl ShortcutAction {
             Self::ToggleSelectedPluginBypass => Message::ToggleSelectedPluginBypass,
             Self::ShowWorkspace => Message::Workspace,
             Self::ShowConnections => Message::Connections,
-            Self::ShowMixer => Message::Mixer,
+            Self::ShowMixer => Message::MixOSC,
             Self::ShowSession => Message::Session,
             Self::QuantizeSelectedNotes => Message::PianoQuantizeSelectedNotes,
             Self::HumanizeSelectedNotes => Message::PianoHumanizeSelectedNotes,
