@@ -1100,6 +1100,7 @@ struct ClipDragPreview {
 #[allow(clippy::too_many_arguments)]
 fn clip_drag_preview(
     state: &crate::state::StateData,
+    clip_kind: Kind,
     clip_start: f32,
     drag_for_clip: Option<&DraggedClip>,
     member: bool,
@@ -1114,7 +1115,7 @@ fn clip_drag_preview(
             let target = active_target_track?;
             let delta =
                 crate::gui::update::dispatch::group_drag_delta(state, &d.track_index, target)?;
-            crate::gui::update::dispatch::group_drag_target(state, d.kind, delta, track_name)
+            crate::gui::update::dispatch::group_drag_target(state, clip_kind, delta, track_name)
                 .map(str::to_string)
         } else {
             active_target_track.map(str::to_string)
@@ -1198,28 +1199,14 @@ fn view_track_elements(args: TrackElementViewArgs<'_>) -> Element<'static, Messa
             }
         }
     }
-    let dragged_clip_selected = |kind: Kind| {
-        active_clip_drag.is_some_and(|d| {
-            d.kind == kind
-                && state.selected_clips.contains(&crate::state::ClipId {
-                    track_idx: d.track_index.clone(),
-                    clip_idx: d.index,
-                    kind,
-                })
+    let dragged_clip_selected = active_clip_drag.is_some_and(|d| {
+        state.selected_clips.contains(&crate::state::ClipId {
+            track_idx: d.track_index.clone(),
+            clip_idx: d.index,
+            kind: d.kind,
         })
-    };
-    let selected_audio_total = state
-        .selected_clips
-        .iter()
-        .filter(|id| id.kind == Kind::Audio)
-        .count();
-    let selected_midi_total = state
-        .selected_clips
-        .iter()
-        .filter(|id| id.kind == Kind::MIDI)
-        .count();
-    let dragged_audio_selected = dragged_clip_selected(Kind::Audio);
-    let dragged_midi_selected = dragged_clip_selected(Kind::MIDI);
+    });
+    let selected_clips_total = state.selected_clips.len();
 
     clips.push(
         pin(track_lane_background_overlay(
@@ -1324,7 +1311,7 @@ fn view_track_elements(args: TrackElementViewArgs<'_>) -> Element<'static, Messa
                 d.kind == Kind::Audio && d.track_index == track_name_cloned && d.index == index
             });
             let group_drag_active =
-                dragged_audio_selected && selected_audio_total > 1 && is_selected;
+                dragged_clip_selected && selected_clips_total > 1 && is_selected;
             let drag_for_clip = if group_drag_active {
                 active_clip_drag
             } else {
@@ -1332,6 +1319,7 @@ fn view_track_elements(args: TrackElementViewArgs<'_>) -> Element<'static, Messa
             };
             let preview = clip_drag_preview(
                 state,
+                Kind::Audio,
                 clip.start as f32,
                 drag_for_clip,
                 group_drag_active,
@@ -1546,7 +1534,8 @@ fn view_track_elements(args: TrackElementViewArgs<'_>) -> Element<'static, Messa
             let active_drag = active_clip_drag.filter(|d| {
                 d.kind == Kind::MIDI && d.track_index == track_name_cloned && d.index == index
             });
-            let group_drag_active = dragged_midi_selected && selected_midi_total > 1 && is_selected;
+            let group_drag_active =
+                dragged_clip_selected && selected_clips_total > 1 && is_selected;
             let drag_for_clip = if group_drag_active {
                 active_clip_drag
             } else {
@@ -1554,6 +1543,7 @@ fn view_track_elements(args: TrackElementViewArgs<'_>) -> Element<'static, Messa
             };
             let preview = clip_drag_preview(
                 state,
+                Kind::MIDI,
                 clip.start as f32,
                 drag_for_clip,
                 group_drag_active,
@@ -1790,26 +1780,20 @@ fn view_track_elements(args: TrackElementViewArgs<'_>) -> Element<'static, Messa
         && target == track_name_cloned.as_str()
     {
         let delta_samples = (drag.end.x - drag.start.x) / pixels_per_sample.max(1.0e-6);
-        // Ghost a group drag for every selected clip of the dragged kind
-        // whose group target is this track; a plain drag ghosts only the
-        // dragged clip itself.
+        // Ghost every selected audio and MIDI clip whose group target is this
+        // track; a plain drag ghosts only the dragged clip itself.
         let group_active = state.selected_clips.contains(&crate::state::ClipId {
             track_idx: drag.track_index.clone(),
             clip_idx: drag.index,
             kind: drag.kind,
-        }) && state
-            .selected_clips
-            .iter()
-            .filter(|id| id.kind == drag.kind)
-            .count()
-            > 1;
-        let mut preview_clips: Vec<(&str, usize)> = Vec::new();
+        }) && state.selected_clips.len() > 1;
+        let mut preview_clips: Vec<(&str, usize, Kind)> = Vec::new();
         if group_active
             && let Some(delta) =
                 crate::gui::update::dispatch::group_drag_delta(state, &drag.track_index, target)
         {
             for id in &state.selected_clips {
-                if id.kind != drag.kind || id.track_idx == track_name_cloned {
+                if id.track_idx == track_name_cloned {
                     continue;
                 }
                 if crate::gui::update::dispatch::group_drag_target(
@@ -1820,73 +1804,177 @@ fn view_track_elements(args: TrackElementViewArgs<'_>) -> Element<'static, Messa
                 )
                 .is_some_and(|member_target| member_target == track_name_cloned.as_str())
                 {
-                    preview_clips.push((id.track_idx.as_str(), id.clip_idx));
+                    preview_clips.push((id.track_idx.as_str(), id.clip_idx, id.kind));
                 }
             }
         }
         if preview_clips.is_empty() && drag.track_index != track_name_cloned {
-            preview_clips.push((drag.track_index.as_str(), drag.index));
+            preview_clips.push((drag.track_index.as_str(), drag.index, drag.kind));
         }
-        match drag.kind {
-            Kind::Audio => {
-                for (source_name, clip_index) in preview_clips {
-                    let Some(source_track) = state.tracks.iter().find(|t| t.name == source_name)
-                    else {
-                        continue;
-                    };
-                    let Some(source_clip) = source_track.audio.clips.get(clip_index) else {
-                        continue;
-                    };
-                    let preview_fill = if active_target_valid {
-                        AudioClipWidget::<Message>::two_edge_gradient(
-                            AUDIO_CLIP_SELECTED_BASE,
-                            0.7,
-                            0.7,
-                            true,
-                        )
-                    } else {
-                        AudioClipWidget::<Message>::two_edge_gradient(
+        for preview_kind in [Kind::Audio, Kind::MIDI] {
+            match preview_kind {
+                Kind::Audio => {
+                    for (source_name, clip_index, kind) in preview_clips.iter().copied() {
+                        if kind != preview_kind {
+                            continue;
+                        }
+                        let Some(source_track) =
+                            state.tracks.iter().find(|t| t.name == source_name)
+                        else {
+                            continue;
+                        };
+                        let Some(source_clip) = source_track.audio.clips.get(clip_index) else {
+                            continue;
+                        };
+                        let preview_fill = if active_target_valid {
+                            AudioClipWidget::<Message>::two_edge_gradient(
+                                AUDIO_CLIP_SELECTED_BASE,
+                                0.7,
+                                0.7,
+                                true,
+                            )
+                        } else {
+                            AudioClipWidget::<Message>::two_edge_gradient(
+                                Color {
+                                    r: 0.72,
+                                    g: 0.18,
+                                    b: 0.18,
+                                    a: 1.0,
+                                },
+                                0.72,
+                                0.72,
+                                true,
+                            )
+                        };
+                        let preview_border = if active_target_valid {
                             Color {
-                                r: 0.72,
-                                g: 0.18,
-                                b: 0.18,
-                                a: 1.0,
-                            },
-                            0.72,
-                            0.72,
-                            true,
-                        )
-                    };
-                    let preview_border = if active_target_valid {
-                        Color {
-                            r: 0.98,
-                            g: 0.98,
-                            b: 0.98,
-                            a: 0.9,
+                                r: 0.98,
+                                g: 0.98,
+                                b: 0.98,
+                                a: 0.9,
+                            }
+                        } else {
+                            Color {
+                                r: 1.0,
+                                g: 0.45,
+                                b: 0.45,
+                                a: 0.95,
+                            }
+                        };
+                        let clip_width = (source_clip.length as f32 * pixels_per_sample).max(12.0);
+                        let clip_height = (layout.lane_height_for(Kind::Audio, 0) - 2.0).max(8.0);
+                        let lane_top = track.lane_top(Kind::Audio, 0) + 1.0;
+                        let preview_start = source_clip.start as f32
+                            + delta_samples
+                            + active_clip_snap_adjust_samples;
+                        let display_clip_label = AudioClipWidget::<Message>::label_for_width(
+                            &AudioClipWidget::<Message>::clean_name(&source_clip.name),
+                            clip_width,
+                        );
+                        clips.push(
+                            pin(
+                                AudioClipWidget::new(widget_audio_clip_data(source_clip, 1.0))
+                                    .with_size(clip_width, clip_height)
+                                    .with_label(display_clip_label)
+                                    .log_scaled(waveform_log_scale)
+                                    .preview(
+                                        if active_target_valid {
+                                            preview_fill
+                                        } else {
+                                            Background::Color(Color::TRANSPARENT)
+                                        },
+                                        preview_border,
+                                    )
+                                    .into_element(),
+                            )
+                            .position(Point::new(
+                                timeline_sample_to_x_f32(preview_start, pixels_per_sample, 0.0),
+                                lane_top,
+                            ))
+                            .into(),
+                        );
+                    }
+                }
+                Kind::MIDI => {
+                    for (source_name, clip_index, kind) in preview_clips.iter().copied() {
+                        if kind != preview_kind {
+                            continue;
                         }
-                    } else {
-                        Color {
-                            r: 1.0,
-                            g: 0.45,
-                            b: 0.45,
-                            a: 0.95,
-                        }
-                    };
-                    let clip_width = (source_clip.length as f32 * pixels_per_sample).max(12.0);
-                    let clip_height = (layout.lane_height_for(Kind::Audio, 0) - 2.0).max(8.0);
-                    let lane_top = track.lane_top(Kind::Audio, 0) + 1.0;
-                    let preview_start =
-                        source_clip.start as f32 + delta_samples + active_clip_snap_adjust_samples;
-                    let display_clip_label = AudioClipWidget::<Message>::label_for_width(
-                        &AudioClipWidget::<Message>::clean_name(&source_clip.name),
-                        clip_width,
-                    );
-                    clips.push(
-                        pin(
-                            AudioClipWidget::new(widget_audio_clip_data(source_clip, 1.0))
-                                .with_size(clip_width, clip_height)
+                        let Some(source_track) =
+                            state.tracks.iter().find(|t| t.name == source_name)
+                        else {
+                            continue;
+                        };
+                        let Some(source_clip) = source_track.midi.clips.get(clip_index) else {
+                            continue;
+                        };
+                        let preview_fill = if active_target_valid {
+                            MIDIClipWidget::<Message>::two_edge_gradient(
+                                MIDI_CLIP_SELECTED_BASE,
+                                0.7,
+                                0.7,
+                                false,
+                            )
+                        } else {
+                            MIDIClipWidget::<Message>::two_edge_gradient(
+                                Color {
+                                    r: 0.72,
+                                    g: 0.18,
+                                    b: 0.18,
+                                    a: 1.0,
+                                },
+                                0.72,
+                                0.72,
+                                false,
+                            )
+                        };
+                        let preview_border = if active_target_valid {
+                            Color {
+                                r: 0.98,
+                                g: 0.98,
+                                b: 0.98,
+                                a: 0.9,
+                            }
+                        } else {
+                            Color {
+                                r: 1.0,
+                                g: 0.45,
+                                b: 0.45,
+                                a: 0.95,
+                            }
+                        };
+                        let clip_width = (source_clip.length as f32 * pixels_per_sample).max(12.0);
+                        let lane = source_clip
+                            .input_channel
+                            .min(track.midi.ins.saturating_sub(1));
+                        let lane_top = track.lane_top(Kind::MIDI, lane) + 1.0;
+                        let preview_start = source_clip.start as f32
+                            + delta_samples
+                            + active_clip_snap_adjust_samples;
+                        let display_clip_label = MIDIClipWidget::<Message>::label_for_width(
+                            &MIDIClipWidget::<Message>::clean_name(&source_clip.name),
+                            clip_width,
+                        );
+                        let midi_notes_for_clip = midi_clip_previews
+                            .and_then(|map| map.get(&(source_track.name.clone(), clip_index)))
+                            .cloned();
+                        let drum_clip_notes = matches!(
+                            track.midi.editor_view_mode,
+                            crate::message::MidiEditorViewMode::DrumGrid
+                        );
+                        let widget_midi_notes = if drum_clip_notes {
+                            None
+                        } else {
+                            midi_notes_for_clip.clone()
+                        };
+                        clips.push(
+                            pin(MIDIClipWidget::new(widget_midi_clip_data(source_clip))
+                                .with_size(
+                                    clip_width,
+                                    (layout.lane_height_for(Kind::MIDI, lane) - 2.0).max(8.0),
+                                )
                                 .with_label(display_clip_label)
-                                .log_scaled(waveform_log_scale)
+                                .with_notes(widget_midi_notes)
                                 .preview(
                                     if active_target_valid {
                                         preview_fill
@@ -1894,123 +1982,31 @@ fn view_track_elements(args: TrackElementViewArgs<'_>) -> Element<'static, Messa
                                         Background::Color(Color::TRANSPARENT)
                                     },
                                     preview_border,
+                                    8.0,
                                 )
-                                .into_element(),
-                        )
-                        .position(Point::new(
-                            timeline_sample_to_x_f32(preview_start, pixels_per_sample, 0.0),
-                            lane_top,
-                        ))
-                        .into(),
-                    );
-                }
-            }
-            Kind::MIDI => {
-                for (source_name, clip_index) in preview_clips {
-                    let Some(source_track) = state.tracks.iter().find(|t| t.name == source_name)
-                    else {
-                        continue;
-                    };
-                    let Some(source_clip) = source_track.midi.clips.get(clip_index) else {
-                        continue;
-                    };
-                    let preview_fill = if active_target_valid {
-                        MIDIClipWidget::<Message>::two_edge_gradient(
-                            MIDI_CLIP_SELECTED_BASE,
-                            0.7,
-                            0.7,
-                            false,
-                        )
-                    } else {
-                        MIDIClipWidget::<Message>::two_edge_gradient(
-                            Color {
-                                r: 0.72,
-                                g: 0.18,
-                                b: 0.18,
-                                a: 1.0,
-                            },
-                            0.72,
-                            0.72,
-                            false,
-                        )
-                    };
-                    let preview_border = if active_target_valid {
-                        Color {
-                            r: 0.98,
-                            g: 0.98,
-                            b: 0.98,
-                            a: 0.9,
-                        }
-                    } else {
-                        Color {
-                            r: 1.0,
-                            g: 0.45,
-                            b: 0.45,
-                            a: 0.95,
-                        }
-                    };
-                    let clip_width = (source_clip.length as f32 * pixels_per_sample).max(12.0);
-                    let lane = source_clip
-                        .input_channel
-                        .min(track.midi.ins.saturating_sub(1));
-                    let lane_top = track.lane_top(Kind::MIDI, lane) + 1.0;
-                    let preview_start =
-                        source_clip.start as f32 + delta_samples + active_clip_snap_adjust_samples;
-                    let display_clip_label = MIDIClipWidget::<Message>::label_for_width(
-                        &MIDIClipWidget::<Message>::clean_name(&source_clip.name),
-                        clip_width,
-                    );
-                    let midi_notes_for_clip = midi_clip_previews
-                        .and_then(|map| map.get(&(source_track.name.clone(), clip_index)))
-                        .cloned();
-                    let drum_clip_notes = matches!(
-                        track.midi.editor_view_mode,
-                        crate::message::MidiEditorViewMode::DrumGrid
-                    );
-                    let widget_midi_notes = if drum_clip_notes {
-                        None
-                    } else {
-                        midi_notes_for_clip.clone()
-                    };
-                    clips.push(
-                        pin(MIDIClipWidget::new(widget_midi_clip_data(source_clip))
-                            .with_size(
-                                clip_width,
-                                (layout.lane_height_for(Kind::MIDI, lane) - 2.0).max(8.0),
-                            )
-                            .with_label(display_clip_label)
-                            .with_notes(widget_midi_notes)
-                            .preview(
-                                if active_target_valid {
-                                    preview_fill
-                                } else {
-                                    Background::Color(Color::TRANSPARENT)
-                                },
-                                preview_border,
-                                8.0,
-                            )
-                            .into_element())
-                        .position(Point::new(
-                            timeline_sample_to_x_f32(preview_start, pixels_per_sample, 0.0),
-                            lane_top,
-                        ))
-                        .into(),
-                    );
-                    if drum_clip_notes && let Some(notes) = midi_notes_for_clip {
-                        clips.push(
-                            pin(drum_clip_notes_overlay(
-                                notes,
-                                source_clip.offset,
-                                source_clip.length.max(1),
-                                clip_width,
-                                (layout.lane_height_for(Kind::MIDI, lane) - 2.0).max(8.0),
-                            ))
+                                .into_element())
                             .position(Point::new(
                                 timeline_sample_to_x_f32(preview_start, pixels_per_sample, 0.0),
                                 lane_top,
                             ))
                             .into(),
                         );
+                        if drum_clip_notes && let Some(notes) = midi_notes_for_clip {
+                            clips.push(
+                                pin(drum_clip_notes_overlay(
+                                    notes,
+                                    source_clip.offset,
+                                    source_clip.length.max(1),
+                                    clip_width,
+                                    (layout.lane_height_for(Kind::MIDI, lane) - 2.0).max(8.0),
+                                ))
+                                .position(Point::new(
+                                    timeline_sample_to_x_f32(preview_start, pixels_per_sample, 0.0),
+                                    lane_top,
+                                ))
+                                .into(),
+                            );
+                        }
                     }
                 }
             }
@@ -2819,6 +2815,43 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_group_drag_previews_use_each_members_clip_kind() {
+        let mut state = StateData::default();
+        state
+            .tracks
+            .push(Track::new("audio".to_string(), 0.0, 2, 2, 0, 0));
+        state
+            .tracks
+            .push(Track::new("midi".to_string(), 0.0, 0, 0, 1, 1));
+
+        for (dragged_kind, dragged_track, member_kind, member_track) in [
+            (Kind::Audio, "audio", Kind::MIDI, "midi"),
+            (Kind::MIDI, "midi", Kind::Audio, "audio"),
+        ] {
+            let mut drag = DraggedClip::new(dragged_kind, 0, dragged_track.to_string());
+            drag.start = Point::ORIGIN;
+            drag.end = Point::new(10.0, 0.0);
+            let preview = clip_drag_preview(
+                &state,
+                member_kind,
+                1000.0,
+                Some(&drag),
+                true,
+                Some(dragged_track),
+                true,
+                member_track,
+                1.0,
+                0.0,
+            );
+
+            assert!(
+                preview.show_preview_in_this_track,
+                "{member_kind:?} preview missing when dragging {dragged_kind:?}"
+            );
+        }
+    }
 
     #[test]
     fn group_stretch_preview_uses_each_clips_initial_length() {

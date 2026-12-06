@@ -1985,15 +1985,13 @@ impl Maolan {
                         }
                         let local_y = (clip.end.y - to_track_rect.y).max(0.0);
                         let target_input_channel = to_track.lane_index_at_y(clip.kind, local_y);
-                        let selected_group: Vec<crate::state::ClipId> = state
-                            .selected_clips
-                            .iter()
-                            .filter(|id| id.kind == clip.kind)
-                            .cloned()
-                            .collect();
+                        let selected_group: Vec<crate::state::ClipId> =
+                            state.selected_clips.iter().cloned().collect();
                         let group_drag_active = selected_group.len() > 1
                             && selected_group.iter().any(|id| {
-                                id.track_idx == from_track.name && id.clip_idx == clip.index
+                                id.track_idx == from_track.name
+                                    && id.clip_idx == clip.index
+                                    && id.kind == clip.kind
                             });
 
                         let clip_index = clip.index;
@@ -2159,15 +2157,13 @@ impl Maolan {
                         if kind_matches {
                             self.drag.clip_preview_target_track = Some(to_track.name.clone());
                             self.drag.clip_preview_target_valid = true;
-                            let selected_group: Vec<crate::state::ClipId> = state
-                                .selected_clips
-                                .iter()
-                                .filter(|id| id.kind == clip.kind)
-                                .cloned()
-                                .collect();
+                            let selected_group: Vec<crate::state::ClipId> =
+                                state.selected_clips.iter().cloned().collect();
                             let group_drag_active = selected_group.len() > 1
                                 && selected_group.iter().any(|id| {
-                                    id.track_idx == clip.track_index && id.clip_idx == clip.index
+                                    id.track_idx == clip.track_index
+                                        && id.clip_idx == clip.index
+                                        && id.kind == clip.kind
                                 });
                             let offset =
                                 (clip.end.x - clip.start.x) / self.pixels_per_sample().max(1.0e-6);
