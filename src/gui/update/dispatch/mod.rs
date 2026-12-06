@@ -1023,6 +1023,46 @@ impl Maolan {
         (resolved_start - raw_start, snap_target, snap_targets)
     }
 
+    fn timeline_clip_move(
+        source: &crate::state::Track,
+        kind: Kind,
+        clip_index: usize,
+        to_track: &str,
+        offset_samples: f32,
+        input_channel: usize,
+        copy: bool,
+    ) -> Option<Action> {
+        let (start, lane) = match kind {
+            Kind::Audio => source
+                .audio
+                .clips
+                .get(clip_index)
+                .map(|c| (c.start, c.input_channel)),
+            Kind::MIDI => source
+                .midi
+                .clips
+                .get(clip_index)
+                .map(|c| (c.start, c.input_channel)),
+        }?;
+        let sample_offset = (start as f64 + f64::from(offset_samples)).max(0.0).round() as usize;
+        if !copy && source.name == to_track && (start, lane) == (sample_offset, input_channel) {
+            return None;
+        }
+        Some(Action::ClipMove {
+            kind,
+            from: ClipMoveFrom {
+                track_name: source.name.clone(),
+                clip_index,
+            },
+            to: ClipMoveTo {
+                track_name: to_track.to_owned(),
+                sample_offset,
+                input_channel,
+            },
+            copy,
+        })
+    }
+
     /// Compute the `ClipMove` actions for dropping a drag of the selected
     /// clips. Returns `None` when the drag is not a group drag (fewer than
     /// two selected clips, or the dragged clip is not part of the selection);
@@ -1067,29 +1107,17 @@ impl Maolan {
             let Some(source) = state.tracks.iter().find(|t| t.name == id.track_idx) else {
                 continue;
             };
-            let clip_start = match id.kind {
-                Kind::Audio => source.audio.clips.get(id.clip_idx).map(|clip| clip.start),
-                Kind::MIDI => source.midi.clips.get(id.clip_idx).map(|clip| clip.start),
-            };
-            let Some(start) = clip_start else {
-                continue;
-            };
-            let sample_offset = (start as f32 + offset_samples + snap_adjust_samples)
-                .max(0.0)
-                .round() as usize;
-            moves.push(Action::ClipMove {
-                kind: id.kind,
-                from: ClipMoveFrom {
-                    track_name: id.track_idx.clone(),
-                    clip_index: id.clip_idx,
-                },
-                to: ClipMoveTo {
-                    track_name: target_name.to_string(),
-                    sample_offset,
-                    input_channel,
-                },
+            if let Some(action) = Self::timeline_clip_move(
+                source,
+                id.kind,
+                id.clip_idx,
+                target_name,
+                offset_samples + snap_adjust_samples,
+                input_channel,
                 copy,
-            });
+            ) {
+                moves.push(action);
+            }
         }
         Some(moves)
     }
@@ -1806,6 +1834,19 @@ mod tests {
             panic!("expected ClipMove");
         };
         (&from.track_name, &to.track_name, to.sample_offset)
+    }
+
+    #[test]
+    fn clip_drop_only_submits_a_move_for_a_changed_destination_or_copy() {
+        let track = audio_track("a", &[20_000_001]);
+        let drop = |target, offset, lane, copy| {
+            Maolan::timeline_clip_move(&track, Kind::Audio, 0, target, offset, lane, copy)
+        };
+        assert!(drop("a", 0.25, 0, false).is_none());
+        assert!(drop("a", 1.0, 0, false).is_some());
+        assert!(drop("a", 0.0, 1, false).is_some());
+        assert!(drop("b", 0.0, 0, false).is_some());
+        assert!(drop("a", 0.0, 0, true).is_some());
     }
 
     #[test]
@@ -2804,6 +2845,40 @@ mod tests {
 
         assert_eq!(app.prefs_midi_timecode_master, Some(false));
         assert_eq!(app.prefs_midi_clock_master, Some(false));
+    }
+
+    #[test]
+    fn piano_note_click_and_edge_click_do_not_submit_edits() {
+        let mut app = app_with_drum_notes(vec![crate::state::PianoNote {
+            start_sample: 100,
+            length_samples: 10,
+            pitch: 60,
+            velocity: 100,
+            channel: 0,
+            mpe: Default::default(),
+        }]);
+        let position = Point::new(10.0, 20.0);
+        let _ = app.handle_piano_message(Message::PianoNoteClick {
+            note_index: 0,
+            position,
+        });
+        assert_eq!(
+            app.handle_piano_message(Message::PianoNotesEndDrag).units(),
+            0
+        );
+
+        for resize_start in [true, false] {
+            let _ = app.handle_piano_message(Message::PianoNoteResizeStart {
+                note_index: 0,
+                position,
+                resize_start,
+            });
+            assert_eq!(
+                app.handle_piano_message(Message::PianoNoteResizeEnd)
+                    .units(),
+                0
+            );
+        }
     }
 
     #[test]

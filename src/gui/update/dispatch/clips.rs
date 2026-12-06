@@ -2034,85 +2034,28 @@ impl Maolan {
                             self.drag.clip_preview_target_valid = false;
                             self.drag.clip_preview_snap_adjust_samples = 0.0;
                             self.drag.clip_snap_targets.clear();
-                            let Some(moves) = moves else {
+                            let Some(moves) = moves.filter(|moves| !moves.is_empty()) else {
                                 return Task::none();
                             };
                             // One history entry for the whole group: undo
                             // restores every moved clip in a single step.
                             return self.send_engine_action(Action::ApplyGroupedActions(moves));
                         }
-                        match clip_kind {
-                            Kind::Audio => {
-                                if clip_index >= from_track.audio.clips.len() {
-                                    self.drag.clip = None;
-                                    self.drag.clip_preview_target_valid = false;
-                                    self.drag.clip_preview_snap_adjust_samples = 0.0;
-                                    self.drag.clip_snap_targets.clear();
-                                    return Task::none();
-                                }
-                                let clip_index_in_from_track = clip_index;
-                                let mut clip_copy =
-                                    from_track.audio.clips[clip_index_in_from_track].clone();
-                                clip_copy.start = (clip_copy.start as f32 + offset + snap_adjust)
-                                    .max(0.0)
-                                    .round()
-                                    as usize;
-                                let task = self.send(Action::ClipMove {
-                                    kind: clip_kind,
-                                    from: ClipMoveFrom {
-                                        track_name: from_track.name.clone(),
-                                        clip_index,
-                                    },
-                                    to: ClipMoveTo {
-                                        track_name: to_track.name.clone(),
-                                        sample_offset: clip_copy.start,
-                                        input_channel: target_input_channel,
-                                    },
-                                    copy: clip_copy_drag,
-                                });
-                                self.drag.clip = None;
-                                self.drag.clip_preview_target_track = None;
-                                self.drag.clip_preview_target_valid = false;
-                                self.drag.clip_preview_snap_adjust_samples = 0.0;
-                                self.drag.clip_snap_targets.clear();
-                                return task;
-                            }
-                            Kind::MIDI => {
-                                if clip_index >= from_track.midi.clips.len() {
-                                    self.drag.clip = None;
-                                    self.drag.clip_preview_target_valid = false;
-                                    self.drag.clip_preview_snap_adjust_samples = 0.0;
-                                    self.drag.clip_snap_targets.clear();
-                                    return Task::none();
-                                }
-                                let clip_index_in_from_track = clip_index;
-                                let mut clip_copy =
-                                    from_track.midi.clips[clip_index_in_from_track].clone();
-                                clip_copy.start = (clip_copy.start as f32 + offset + snap_adjust)
-                                    .max(0.0)
-                                    .round()
-                                    as usize;
-                                let task = self.send(Action::ClipMove {
-                                    kind: clip_kind,
-                                    from: ClipMoveFrom {
-                                        track_name: from_track.name.clone(),
-                                        clip_index,
-                                    },
-                                    to: ClipMoveTo {
-                                        track_name: to_track.name.clone(),
-                                        sample_offset: clip_copy.start,
-                                        input_channel: target_input_channel,
-                                    },
-                                    copy: clip_copy_drag,
-                                });
-                                self.drag.clip = None;
-                                self.drag.clip_preview_target_track = None;
-                                self.drag.clip_preview_target_valid = false;
-                                self.drag.clip_preview_snap_adjust_samples = 0.0;
-                                self.drag.clip_snap_targets.clear();
-                                return task;
-                            }
-                        }
+                        let action = Self::timeline_clip_move(
+                            from_track,
+                            clip_kind,
+                            clip_index,
+                            &to_track.name,
+                            offset + snap_adjust,
+                            target_input_channel,
+                            clip_copy_drag,
+                        );
+                        self.drag.clip = None;
+                        self.drag.clip_preview_target_track = None;
+                        self.drag.clip_preview_target_valid = false;
+                        self.drag.clip_preview_snap_adjust_samples = 0.0;
+                        self.drag.clip_snap_targets.clear();
+                        return action.map_or_else(Task::none, |action| self.send(action));
                     }
                 }
                 self.drag.clip = None;
