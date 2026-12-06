@@ -5946,9 +5946,9 @@ dependencies = [
 
 [[package]]
 name = "maolan-widgets"
-version = "0.1.8"
+version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ccb617a8a731a1a980da32c0b88f11765376816d81b1fa848d3fb277f5d91dff"
+checksum = "cb4177980cf1a0f8701c023d215e4d8262e49c1ca5ebb77b916d9f11ce5ad9a9"
 dependencies = [
  "bytemuck",
  "iced",
