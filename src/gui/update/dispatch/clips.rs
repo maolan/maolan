@@ -1763,14 +1763,21 @@ impl Maolan {
                             length,
                             offset,
                         };
-                        if length != initial_length.max(1) {
-                            actions.push(self.action_with_confirmed_clip_length_change(action));
+                        let action = if length != initial_length.max(1) {
+                            self.action_with_confirmed_clip_length_change(action)
                         } else {
-                            actions.push(action);
+                            action
+                        };
+                        // Forking a copied clip produces an identity edit followed by
+                        // its bounds edit. Both belong directly in the gesture group.
+                        match action {
+                            Action::ApplyGroupedActions(edits) => actions.extend(edits),
+                            edit => actions.push(edit),
                         }
                     }
                     if actions.len() == 1 {
-                        return self.send(actions.into_iter().next().expect("one action"));
+                        return self
+                            .send_engine_action(actions.into_iter().next().expect("one action"));
                     }
                     // One history entry for the whole group: undo restores
                     // every resized clip in a single step.
