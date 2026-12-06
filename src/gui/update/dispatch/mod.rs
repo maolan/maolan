@@ -1025,12 +1025,12 @@ impl Maolan {
 
     /// Compute the `ClipMove` actions for dropping a drag of the selected
     /// clips. Returns `None` when the drag is not a group drag (fewer than
-    /// two selected clips of this kind, or the dragged clip is not part of
-    /// the selection); the caller then moves only the dragged clip.
+    /// two selected clips, or the dragged clip is not part of the selection);
+    /// the caller then moves only the dragged clip.
     ///
-    /// Every selected clip of the dragged kind moves by the same sample
-    /// offset and the same vertical track delta as the dragged clip; clips
-    /// whose computed target track is missing or incompatible stay in place.
+    /// Every selected audio and MIDI clip moves by the same sample offset and
+    /// the same vertical track delta as the dragged clip; clips whose computed
+    /// target track is missing or incompatible stay in place.
     pub(super) fn selected_group_clip_moves(
         state: &crate::state::StateData,
         kind: Kind,
@@ -1042,15 +1042,11 @@ impl Maolan {
         input_channel: usize,
         copy: bool,
     ) -> Option<Vec<Action>> {
-        let mut selected: Vec<crate::state::ClipId> = state
-            .selected_clips
-            .iter()
-            .filter(|id| id.kind == kind)
-            .cloned()
-            .collect();
-        let dragged_selected = selected
-            .iter()
-            .any(|id| id.track_idx == from_track_name && id.clip_idx == dragged_clip_index);
+        let mut selected: Vec<crate::state::ClipId> =
+            state.selected_clips.iter().cloned().collect();
+        let dragged_selected = selected.iter().any(|id| {
+            id.track_idx == from_track_name && id.clip_idx == dragged_clip_index && id.kind == kind
+        });
         if selected.len() < 2 || !dragged_selected {
             return None;
         }
@@ -1065,13 +1061,13 @@ impl Maolan {
         });
         let mut moves = Vec::with_capacity(selected.len());
         for id in selected {
-            let Some(target_name) = group_drag_target(state, kind, delta, &id.track_idx) else {
+            let Some(target_name) = group_drag_target(state, id.kind, delta, &id.track_idx) else {
                 continue;
             };
             let Some(source) = state.tracks.iter().find(|t| t.name == id.track_idx) else {
                 continue;
             };
-            let clip_start = match kind {
+            let clip_start = match id.kind {
                 Kind::Audio => source.audio.clips.get(id.clip_idx).map(|clip| clip.start),
                 Kind::MIDI => source.midi.clips.get(id.clip_idx).map(|clip| clip.start),
             };
@@ -1082,7 +1078,7 @@ impl Maolan {
                 .max(0.0)
                 .round() as usize;
             moves.push(Action::ClipMove {
-                kind,
+                kind: id.kind,
                 from: ClipMoveFrom {
                     track_name: id.track_idx.clone(),
                     clip_index: id.clip_idx,
@@ -2065,6 +2061,53 @@ mod tests {
             group.is_empty(),
             "the only other selected clip is locked, so this is a single resize"
         );
+    }
+
+    #[test]
+    fn group_drag_moves_selected_audio_and_midi_clips_together() {
+        let mut state = crate::state::StateData::default();
+        let mut track = crate::state::Track::new("combined".to_string(), 0.0, 2, 2, 1, 1);
+        track.audio.clips.push(crate::state::AudioClip {
+            name: "audio.wav".to_string(),
+            start: 1000,
+            length: 100,
+            ..Default::default()
+        });
+        track.midi.clips.push(crate::state::MIDIClip {
+            name: "midi.mid".to_string(),
+            start: 2000,
+            length: 100,
+            ..Default::default()
+        });
+        state.tracks.push(track);
+        select(&mut state, "combined", 0, Kind::Audio);
+        select(&mut state, "combined", 0, Kind::MIDI);
+
+        let moves = Maolan::selected_group_clip_moves(
+            &state,
+            Kind::Audio,
+            "combined",
+            0,
+            "combined",
+            480.0,
+            0.0,
+            0,
+            false,
+        )
+        .expect("mixed selection is a group drag");
+
+        assert_eq!(moves.len(), 2);
+        for kind in [Kind::Audio, Kind::MIDI] {
+            let action = moves
+                .iter()
+                .find(|action| matches!(action, Action::ClipMove { kind: k, .. } if *k == kind))
+                .expect("each selected clip type has a move");
+            let expected_start = if kind == Kind::Audio { 1480 } else { 2480 };
+            assert_eq!(
+                move_target(action),
+                ("combined", "combined", expected_start)
+            );
+        }
     }
 
     #[test]
