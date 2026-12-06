@@ -208,7 +208,9 @@ impl Program<Message> for PianoRollInteraction {
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 if state.drag_start.is_some() {
-                    let position = Self::local_position(bounds, *position);
+                    // Scrollable translates the cursor into content coordinates.
+                    let position =
+                        Self::local_position(bounds, cursor.land().position().unwrap_or(*position));
                     state.drag_current = Some(position);
                     match state.dragging_mode {
                         DraggingMode::SelectingRect => {
@@ -775,6 +777,30 @@ mod tests {
             other => panic!("unexpected message: {other:?}"),
         }
         assert_eq!(status, event::Status::Captured);
+    }
+
+    #[test]
+    fn horizontal_note_drag_in_scrolled_roll_keeps_y() {
+        let interaction = PianoRollInteraction::new(piano_state_without_notes(), 1.0);
+        let mut state = PianoRollInteractionState {
+            drag_start: Some(Point::new(10.0, 320.0)),
+            dragging_mode: DraggingMode::DraggingNotes,
+            ..Default::default()
+        };
+        let bounds = Rectangle::new(Point::new(5.0, 10.0), Size::new(400.0, 600.0));
+        let drag = interaction
+            .update(
+                &mut state,
+                &Event::Mouse(mouse::Event::CursorMoved {
+                    position: Point::new(45.0, 30.0),
+                }),
+                bounds,
+                mouse::Cursor::Available(Point::new(45.0, 330.0)),
+            )
+            .expect("drag action");
+        assert!(
+            matches!(action_message(drag).0, Some(Message::PianoNotesDrag { position }) if position == Point::new(40.0, 320.0))
+        );
     }
 
     #[test]
