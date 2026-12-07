@@ -591,10 +591,21 @@ impl Maolan {
                             let loaded_bins = 0usize;
                             if *kind == Kind::Audio {
                                 peaks_path_for_load = peaks_file.as_ref().and_then(|rel| {
+                                    let source_path = if std::path::Path::new(name).is_absolute() {
+                                        Some(std::path::PathBuf::from(name))
+                                    } else {
+                                        self.session_dir
+                                            .as_ref()
+                                            .map(|session_root| session_root.join(name))
+                                    };
                                     self.session_dir
                                         .as_ref()
                                         .map(|session_root| session_root.join(rel))
-                                        .filter(|path| path.exists() && path.is_file())
+                                        .filter(|path| {
+                                            source_path.as_ref().is_some_and(|source_path| {
+                                                Self::peak_cache_is_fresh(source_path, name, path)
+                                            })
+                                        })
                                 });
                                 if peaks_path_for_load.is_none() {
                                     peaks_path_for_load =

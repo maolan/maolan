@@ -67,7 +67,7 @@ use midly::{
     num::{u15, u24, u28},
 };
 use pitch_detection::detector::{PitchDetector, mcleod::McLeodDetector};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[allow(unused_imports)]
 use serde_json::json;
@@ -78,7 +78,7 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs::{self, File},
     hash::{DefaultHasher, Hash, Hasher},
-    io::{self, BufReader},
+    io::{self, BufReader, BufWriter},
     ops::Range,
     path::{Component, Path, PathBuf},
     sync::atomic::AtomicBool,
@@ -93,6 +93,16 @@ use std::sync::RwLock;
 /// which bins have been touched by a decoded sample.
 type PeakBins = Vec<Vec<[f32; 2]>>;
 type PeakTouchedBins = Vec<Vec<bool>>;
+
+const PEAK_CACHE_ALGORITHM_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PeakCacheMetadata {
+    algorithm_version: u32,
+    source: String,
+    source_size: u64,
+    source_modified_ns: u64,
+}
 
 pub(crate) use gui_consts::{MIN_CLIP_WIDTH_PX, PREF_DEVICE_AUTO_ID};
 type TickToSampleFn = dyn Fn(u64) -> usize + Send + Sync;
@@ -1501,6 +1511,78 @@ impl Maolan {
         format!("peaks/{}_{:04}_{}.json", track, clip_idx, clip)
     }
 
+    fn peak_cache_metadata_path(peaks_path: &Path) -> PathBuf {
+        let mut path = peaks_path.as_os_str().to_os_string();
+        path.push(".meta");
+        PathBuf::from(path)
+    }
+
+    fn peak_cache_source_metadata(
+        source_path: &Path,
+        clip_name: &str,
+    ) -> Option<PeakCacheMetadata> {
+        let metadata = fs::metadata(source_path).ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        let modified_ns = metadata
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
+        Some(PeakCacheMetadata {
+            algorithm_version: PEAK_CACHE_ALGORITHM_VERSION,
+            source: clip_name.to_string(),
+            source_size: metadata.len(),
+            source_modified_ns: u64::try_from(modified_ns).ok()?,
+        })
+    }
+
+    fn read_peak_cache_metadata(peaks_path: &Path) -> io::Result<PeakCacheMetadata> {
+        let file = File::open(Self::peak_cache_metadata_path(peaks_path))?;
+        serde_json::from_reader(BufReader::new(file)).map_err(io::Error::other)
+    }
+
+    fn write_peak_cache_metadata(
+        peaks_path: &Path,
+        metadata: &PeakCacheMetadata,
+    ) -> io::Result<()> {
+        let file = File::create(Self::peak_cache_metadata_path(peaks_path))?;
+        serde_json::to_writer(BufWriter::new(file), metadata).map_err(io::Error::other)
+    }
+
+    fn peak_cache_is_fresh(source_path: &Path, clip_name: &str, peaks_path: &Path) -> bool {
+        let Ok(peak_file_metadata) = fs::metadata(peaks_path) else {
+            return false;
+        };
+        if !peak_file_metadata.is_file() || peak_file_metadata.len() == 0 {
+            return false;
+        }
+
+        let source = Self::peak_cache_source_metadata(source_path, clip_name);
+        match Self::read_peak_cache_metadata(peaks_path) {
+            Ok(saved) => {
+                saved.algorithm_version == PEAK_CACHE_ALGORITHM_VERSION
+                    && saved.source == clip_name
+                    && source.as_ref().is_none_or(|source| source == &saved)
+            }
+            Err(err) if err.kind() != io::ErrorKind::NotFound => false,
+            Err(_) => {
+                if source.is_none() {
+                    return true;
+                }
+                let (Ok(source_modified), Ok(peak_modified)) = (
+                    fs::metadata(source_path).and_then(|metadata| metadata.modified()),
+                    peak_file_metadata.modified(),
+                ) else {
+                    return false;
+                };
+                peak_modified >= source_modified
+            }
+        }
+    }
+
     /// Decode `path` once via the engine's incremental [`StreamingDecoder`],
     /// accumulating min/max peak bins against `total_frames`. Calls `emit`
     /// with `(bin_start, bin_end, accum, touched)` whenever newly completed
@@ -2030,8 +2112,9 @@ impl Maolan {
             return false;
         }
 
-        (path.starts_with("peaks/") || path.starts_with("pitch/"))
-            && Path::new(path).extension().and_then(|ext| ext.to_str()) == Some("json")
+        let extension = Path::new(path).extension().and_then(|ext| ext.to_str());
+        (path.starts_with("peaks/") && matches!(extension, Some("json" | "meta")))
+            || (path.starts_with("pitch/") && extension == Some("json"))
     }
 
     fn insert_referenced_session_media_path(referenced: &mut HashSet<String>, path: &str) {
@@ -2039,6 +2122,11 @@ impl Maolan {
             return;
         };
         if Self::is_cleanup_target_rel(&rel) {
+            if rel.starts_with("peaks/")
+                && Path::new(&rel).extension().and_then(|ext| ext.to_str()) == Some("json")
+            {
+                referenced.insert(format!("{rel}.meta"));
+            }
             referenced.insert(rel);
         }
     }
@@ -8925,6 +9013,7 @@ mod tests {
         assert!(Maolan::is_cleanup_target_rel("midi/pattern.midi"));
         assert!(!Maolan::is_cleanup_target_rel("audio/notes.txt"));
         assert!(!Maolan::is_cleanup_target_rel("audio/../notes.txt"));
+        assert!(Maolan::is_cleanup_target_rel("peaks/cache.json.meta"));
         assert!(!Maolan::is_cleanup_target_rel("pitch/cache.txt"));
     }
 
@@ -9066,11 +9155,13 @@ mod tests {
         assert!(referenced.contains("audio/lead.wav"));
         assert!(referenced.contains("audio/lead_src.wav"));
         assert!(referenced.contains("peaks/lead.json"));
+        assert!(referenced.contains("peaks/lead.json.meta"));
         assert!(referenced.contains(&lead_pitch_cache));
         assert!(referenced.contains("midi/pattern.mid"));
         assert!(referenced.contains("audio/frozen.wav"));
         assert!(referenced.contains("audio/frozen_src.wav"));
         assert!(referenced.contains("peaks/frozen.json"));
+        assert!(referenced.contains("peaks/frozen.json.meta"));
         assert!(referenced.contains(&frozen_pitch_cache));
         assert!(referenced.contains("midi/ghost.midi"));
         assert!(referenced.contains("audio/render.wav"));
