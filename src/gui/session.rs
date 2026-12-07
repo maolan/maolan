@@ -1790,6 +1790,21 @@ impl Maolan {
         }
     }
 
+    fn existing_peak_file_rel(clip: &Value) -> Option<String> {
+        let rel = clip.get("peaks_file")?.as_str()?;
+        let path = Path::new(rel);
+        let mut components = path.components();
+        if !matches!(
+            components.next(),
+            Some(std::path::Component::Normal(root)) if root == "peaks"
+        ) || !matches!(components.next(), Some(std::path::Component::Normal(_)))
+            || !components.all(|component| matches!(component, std::path::Component::Normal(_)))
+        {
+            return None;
+        }
+        Some(rel.to_string())
+    }
+
     pub(super) fn save(&self, path: String) -> std::io::Result<()> {
         let filename = format!("{}.json", self.session_branch);
         let session_root = PathBuf::from(path.clone());
@@ -1821,6 +1836,7 @@ impl Maolan {
             }
         }
         let file = File::create(&p)?;
+        let mut peak_file_updates = Vec::new();
         let state = self.state.read().expect("state lock poisoned");
         let tracks_width = match state.tracks_width {
             Length::Fixed(v) => v,
@@ -1846,21 +1862,43 @@ impl Maolan {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
+                        let existing_rel = Self::existing_peak_file_rel(clip);
+                        let source_path = session_root.join(&clip_name);
+                        if let Some(rel) = existing_rel.as_ref() {
+                            let abs = session_root.join(rel);
+                            if Self::peak_cache_is_fresh(&source_path, &clip_name, &abs) {
+                                if let Err(err) = Self::read_peak_cache_metadata(&abs)
+                                    && err.kind() == io::ErrorKind::NotFound
+                                    && let Some(metadata) =
+                                        Self::peak_cache_source_metadata(&source_path, &clip_name)
+                                {
+                                    Self::write_peak_cache_metadata(&abs, &metadata)?;
+                                }
+                                continue;
+                            }
+                        }
+
+                        let cache_metadata =
+                            Self::peak_cache_source_metadata(&source_path, &clip_name);
                         let mut peaks = state_track
                             .and_then(|t| t.audio.clips.get(clip_idx))
                             .map(|c| c.peaks.clone())
                             .unwrap_or_default();
-                        if peaks.is_empty() && clip_name.to_ascii_lowercase().ends_with(".wav") {
-                            let wav_path = session_root.join(&clip_name);
-                            if wav_path.exists()
-                                && let Ok(computed) = Self::compute_audio_clip_peaks(&wav_path)
-                            {
-                                peaks = computed;
-                            }
+                        if peaks.is_empty()
+                            && clip_name.to_ascii_lowercase().ends_with(".wav")
+                            && source_path.exists()
+                            && let Ok(computed) = Self::compute_audio_clip_peaks(&source_path)
+                        {
+                            peaks = computed;
                         }
                         if !peaks.is_empty() {
-                            let rel = Self::build_peak_file_rel(&track_name, clip_idx, &clip_name);
+                            let rel = existing_rel.unwrap_or_else(|| {
+                                Self::build_peak_file_rel(&track_name, clip_idx, &clip_name)
+                            });
                             let abs = session_root.join(&rel);
+                            if let Some(parent) = abs.parent() {
+                                fs::create_dir_all(parent)?;
+                            }
                             let peak_json = json!({
                                 "version": 1,
                                 "track": track_name,
@@ -1869,7 +1907,14 @@ impl Maolan {
                             });
                             let peak_file = File::create(&abs)?;
                             serde_json::to_writer_pretty(BufWriter::new(peak_file), &peak_json)?;
-                            clip["peaks_file"] = Value::String(rel);
+                            if let Some(metadata) = cache_metadata {
+                                Self::write_peak_cache_metadata(&abs, &metadata)?;
+                            }
+                            clip["peaks_file"] = Value::String(rel.clone());
+                            peak_file_updates.push((track_idx, clip_idx, Some(rel)));
+                        } else if existing_rel.is_some() && source_path.is_file() {
+                            clip["peaks_file"] = Value::Null;
+                            peak_file_updates.push((track_idx, clip_idx, None));
                         }
                     }
                 }
@@ -2101,6 +2146,19 @@ impl Maolan {
             "midi_learn_session": Self::session_midi_learn_json(&state),
             "session_matrix": state.session.clone(),
         });
+        drop(state);
+        if !peak_file_updates.is_empty() {
+            let mut state = self.state.write().expect("state lock poisoned");
+            for (track_idx, clip_idx, peaks_file) in peak_file_updates {
+                if let Some(clip) = state
+                    .tracks
+                    .get_mut(track_idx)
+                    .and_then(|track| track.audio.clips.get_mut(clip_idx))
+                {
+                    clip.peaks_file = peaks_file;
+                }
+            }
+        }
         serde_json::to_writer_pretty(file, &result)?;
         let commit_dir = session_root
             .join(".maolan_commits")
@@ -3459,7 +3517,7 @@ impl Maolan {
 
                             if let Some(peaks_rel) = peaks_file.as_ref() {
                                 let peaks_path = session_root.join(peaks_rel);
-                                if peaks_path.exists() && peaks_path.is_file() {
+                                if Self::peak_cache_is_fresh(&wav_path, &clip_name, &peaks_path) {
                                     let key = Self::audio_clip_key(
                                         &name, &clip_name, start, length, offset,
                                     );
@@ -4383,11 +4441,51 @@ mod tests {
     use serde_json::json;
     use std::{
         fs,
-        sync::{LazyLock, Mutex},
+        sync::{Arc, LazyLock, Mutex},
         time::{SystemTime, UNIX_EPOCH},
     };
 
     static ENV_GUARD: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+    fn peak_test_root(label: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::env::temp_dir().join(format!("maolan_{label}_{unique}"))
+    }
+
+    fn app_with_peak_clip(session_root: &Path, peaks: crate::state::ClipPeaks) -> Maolan {
+        fs::create_dir_all(session_root.join("audio")).expect("create audio directory");
+        Maolan::write_wav_f32(
+            &session_root.join("audio/clip.wav"),
+            &[0.1; 2048],
+            1,
+            48_000,
+        )
+        .expect("write test WAV");
+
+        let app = Maolan::default();
+        let mut track = crate::state::Track::new("Track".to_string(), 0.0, 1, 1, 0, 0);
+        track.audio.clips.push(crate::state::AudioClip {
+            name: "audio/clip.wav".to_string(),
+            length: 2048,
+            source_length_samples: 2048,
+            peaks,
+            ..Default::default()
+        });
+        app.state
+            .write()
+            .expect("state lock poisoned")
+            .tracks
+            .push(track);
+        app
+    }
+
+    fn save_peak_test_session(app: &Maolan, session_root: &Path) {
+        app.save(session_root.to_string_lossy().to_string())
+            .expect("save peak test session");
+    }
 
     #[test]
     fn export_render_mode_to_json_mixdown() {
@@ -4921,6 +5019,127 @@ mod tests {
         assert!(!Maolan::graph_has_connectable_restore_payload(
             &empty_folder_graph
         ));
+    }
+
+    #[test]
+    fn save_reuses_peak_file_after_legacy_adoption_and_clip_move() {
+        let session_root = peak_test_root("peak_reuse");
+        let app = app_with_peak_clip(&session_root, Arc::new(vec![vec![[-0.1, 0.1]; 1024]]));
+        save_peak_test_session(&app, &session_root);
+
+        let rel = Maolan::build_peak_file_rel("Track", 0, "audio/clip.wav");
+        let peaks_path = session_root.join(&rel);
+        let sentinel = b"existing peak bytes must remain untouched";
+        fs::write(&peaks_path, sentinel).expect("replace peaks with sentinel");
+        fs::remove_file(Maolan::peak_cache_metadata_path(&peaks_path))
+            .expect("remove metadata to simulate a legacy cache");
+
+        save_peak_test_session(&app, &session_root);
+        assert_eq!(fs::read(&peaks_path).expect("read legacy peaks"), sentinel);
+        assert!(Maolan::peak_cache_metadata_path(&peaks_path).is_file());
+
+        {
+            let mut state = app.state.write().expect("state lock poisoned");
+            let track = &mut state.tracks[0];
+            track.name = "Renamed".to_string();
+            track.audio.clips[0].start = 48_000;
+        }
+        save_peak_test_session(&app, &session_root);
+
+        assert_eq!(fs::read(&peaks_path).expect("read moved peaks"), sentinel);
+        let session: Value = serde_json::from_reader(
+            File::open(session_root.join("main.json")).expect("open saved session"),
+        )
+        .expect("parse saved session");
+        assert_eq!(session["tracks"][0]["audio"]["clips"][0]["peaks_file"], rel);
+
+        fs::remove_dir_all(&session_root).expect("cleanup temp session");
+    }
+
+    #[test]
+    fn save_rewrites_peaks_when_source_changes() {
+        let session_root = peak_test_root("peak_source_change");
+        let app = app_with_peak_clip(&session_root, Arc::new(vec![vec![[-0.1, 0.1]; 1024]]));
+        save_peak_test_session(&app, &session_root);
+
+        let rel = Maolan::build_peak_file_rel("Track", 0, "audio/clip.wav");
+        let peaks_path = session_root.join(&rel);
+        fs::write(session_root.join("audio/clip.wav"), b"replacement source")
+            .expect("replace source");
+        app.state.write().expect("state lock poisoned").tracks[0]
+            .audio
+            .clips[0]
+            .peaks = Arc::new(vec![vec![[-0.8, 0.8]; 1024]]);
+
+        save_peak_test_session(&app, &session_root);
+
+        let saved: Value =
+            serde_json::from_reader(File::open(&peaks_path).expect("open rewritten peaks"))
+                .expect("parse rewritten peaks");
+        assert_eq!(saved["peaks"][0][0], json!([-0.8_f32, 0.8_f32]));
+        let metadata = Maolan::read_peak_cache_metadata(&peaks_path).expect("read peak metadata");
+        assert_eq!(
+            metadata.source_size,
+            fs::metadata(session_root.join("audio/clip.wav"))
+                .expect("source metadata")
+                .len()
+        );
+
+        fs::remove_dir_all(&session_root).expect("cleanup temp session");
+    }
+
+    #[test]
+    fn save_rewrites_peaks_when_algorithm_version_changes() {
+        let session_root = peak_test_root("peak_algorithm_change");
+        let app = app_with_peak_clip(&session_root, Arc::new(vec![vec![[-0.1, 0.1]; 1024]]));
+        save_peak_test_session(&app, &session_root);
+
+        let rel = Maolan::build_peak_file_rel("Track", 0, "audio/clip.wav");
+        let peaks_path = session_root.join(&rel);
+        let mut metadata = Maolan::read_peak_cache_metadata(&peaks_path).expect("read metadata");
+        metadata.algorithm_version += 1;
+        Maolan::write_peak_cache_metadata(&peaks_path, &metadata).expect("write old metadata");
+        app.state.write().expect("state lock poisoned").tracks[0]
+            .audio
+            .clips[0]
+            .peaks = Arc::new(vec![vec![[-0.6, 0.6]; 1024]]);
+
+        save_peak_test_session(&app, &session_root);
+
+        let saved: Value =
+            serde_json::from_reader(File::open(&peaks_path).expect("open regenerated peaks"))
+                .expect("parse regenerated peaks");
+        assert_eq!(saved["peaks"][0][0], json!([-0.6_f32, 0.6_f32]));
+        assert_eq!(
+            Maolan::read_peak_cache_metadata(&peaks_path)
+                .expect("read regenerated metadata")
+                .algorithm_version,
+            1
+        );
+
+        fs::remove_dir_all(&session_root).expect("cleanup temp session");
+    }
+
+    #[test]
+    fn save_regenerates_missing_peak_file() {
+        let session_root = peak_test_root("peak_missing");
+        let app = app_with_peak_clip(&session_root, Arc::new(Vec::new()));
+        let rel = Maolan::build_peak_file_rel("Track", 0, "audio/clip.wav");
+        app.state.write().expect("state lock poisoned").tracks[0]
+            .audio
+            .clips[0]
+            .peaks_file = Some(rel.clone());
+
+        save_peak_test_session(&app, &session_root);
+
+        let peaks_path = session_root.join(&rel);
+        let saved: Value =
+            serde_json::from_reader(File::open(&peaks_path).expect("open regenerated peaks"))
+                .expect("parse regenerated peaks");
+        assert_eq!(saved["peaks"][0].as_array().map(Vec::len), Some(2048));
+        assert!(Maolan::peak_cache_metadata_path(&peaks_path).is_file());
+
+        fs::remove_dir_all(&session_root).expect("cleanup temp session");
     }
 
     #[test]
