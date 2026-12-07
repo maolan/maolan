@@ -258,6 +258,10 @@ impl Maolan {
                     let pitch_rows = state.piano_pitch_rows();
                     let delta_rows = (delta_y / row_h).round();
 
+                    if !copy && delta_samples == 0 && delta_rows == 0.0 {
+                        return Task::none();
+                    }
+
                     let snap_sample = |sample: f32| -> usize {
                         if matches!(
                             self.timing.midi_snap_mode,
@@ -316,14 +320,21 @@ impl Maolan {
                         let track_name = piano.track_idx.clone();
                         let clip_idx = piano.clip_index;
 
+                        let mut changed = false;
                         for &note_idx in &dragging.note_indices {
                             if let Some(note) = piano.notes.get_mut(note_idx) {
                                 let new_start =
                                     snap_sample(note.start_sample as f32 + delta_samples as f32);
                                 let new_pitch = pitch_rows.shift(note.pitch, delta_rows);
+                                changed |=
+                                    (new_start, new_pitch) != (note.start_sample, note.pitch);
                                 note.start_sample = new_start;
                                 note.pitch = new_pitch;
                             }
+                        }
+
+                        if !changed {
+                            return Task::none();
                         }
 
                         let new_notes: Vec<maolan_engine::message::MidiNoteData> = dragging
@@ -747,6 +758,10 @@ impl Maolan {
                     let delta_x = resizing.current_point.x - resizing.start_point.x;
                     let delta_samples = (delta_x / pps) as i64;
 
+                    if delta_samples == 0 {
+                        return Task::none();
+                    }
+
                     let snap_sample = |sample: f32| -> usize {
                         if matches!(
                             self.timing.midi_snap_mode,
@@ -785,6 +800,10 @@ impl Maolan {
                             end.saturating_sub(original.start_sample).max(1),
                         )
                     };
+
+                    if (new_start, new_len) == (original.start_sample, original.length_samples) {
+                        return Task::none();
+                    }
 
                     if let Some(piano) = state.piano.as_mut()
                         && let Some(note) = piano.notes.get_mut(resizing.note_index)
