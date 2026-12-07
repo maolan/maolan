@@ -347,7 +347,9 @@ impl canvas::Program<Message> for RulerCanvas {
 
                 let drag_delta = (state.last_x - state.drag_start_x).abs();
                 if drag_delta < 3.0 {
-                    let sample = snap_sample(sample_at_x(state.last_x)).0;
+                    let sample = self
+                        .clip_start_samples
+                        .saturating_add(snap_sample(sample_at_x(state.last_x)).0);
                     return Some(CanvasAction::publish(view_api::transport_position(sample)));
                 }
 
@@ -727,7 +729,7 @@ mod tests {
     }
 
     #[test]
-    fn update_click_release_moves_transport() {
+    fn update_click_release_moves_transport_with_clip_offset() {
         let canvas = RulerCanvas {
             playhead_x: None,
             beat_pixels: 16.0,
@@ -738,8 +740,8 @@ mod tests {
             samples_per_beat: 4.0,
             samples_per_bar: 16.0,
             timeline_left_inset_px: 0.0,
-            clip_start_samples: 0,
-            zoom_target: TimelineZoomTarget::Workspace,
+            clip_start_samples: 1_000,
+            zoom_target: TimelineZoomTarget::Piano,
         };
         let bounds = Rectangle::new(Point::ORIGIN, Size::new(400.0, 40.0));
         let mut state = RulerState::default();
@@ -767,7 +769,7 @@ mod tests {
         let (message, status) = action_message(release);
         match message {
             Some(ref message) => {
-                assert_eq!(view_api::transport_position_sample(message), Some(50));
+                assert_eq!(view_api::transport_position_sample(message), Some(1_050));
             }
             other => panic!("unexpected message: {other:?}"),
         }

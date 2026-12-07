@@ -1168,7 +1168,7 @@ impl Workspace {
                         selected_tempo_points,
                         selected_time_signature_points,
                         timeline_left_inset_px: 0.0,
-                        clip_start_samples: 0,
+                        clip_start_samples,
                         sample_rate,
                         markers,
                         zoom_target: TimelineZoomTarget::Piano,

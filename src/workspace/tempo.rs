@@ -601,7 +601,9 @@ impl canvas::Program<Message> for TempoCanvas {
 
                         let drag_delta = (last_x - drag_start_x).abs();
                         if drag_delta < 3.0 {
-                            let sample = snap_sample(sample_at_x(last_x)).0;
+                            let sample = self
+                                .clip_start_samples
+                                .saturating_add(snap_sample(sample_at_x(last_x)).0);
                             return Some(CanvasAction::publish(view_api::transport_position(
                                 sample,
                             )));
@@ -633,7 +635,9 @@ impl canvas::Program<Message> for TempoCanvas {
                         }
                         let drag_delta = (last_x - drag_start_x).abs();
                         if drag_delta < 3.0 {
-                            let sample = snap_sample(sample_at_x(last_x)).0;
+                            let sample = self
+                                .clip_start_samples
+                                .saturating_add(snap_sample(sample_at_x(last_x)).0);
                             return Some(CanvasAction::publish(view_api::transport_position(
                                 sample,
                             )));
@@ -2454,7 +2458,7 @@ mod tests {
     }
 
     #[test]
-    fn left_click_in_session_lane_moves_playhead_without_changing_range() {
+    fn left_click_in_session_lane_moves_playhead_with_clip_offset_without_changing_range() {
         let canvas = TempoCanvas {
             bpm: 120.0,
             time_signature: (4, 4),
@@ -2472,10 +2476,10 @@ mod tests {
             selected_tempo_points: Vec::new(),
             selected_time_signature_points: Vec::new(),
             timeline_left_inset_px: 0.0,
-            clip_start_samples: 0,
+            clip_start_samples: 500,
             sample_rate: 48_000.0,
             markers: Vec::new(),
-            zoom_target: TimelineZoomTarget::Workspace,
+            zoom_target: TimelineZoomTarget::Piano,
         };
         let bounds = Rectangle::new(Point::ORIGIN, Size::new(400.0, 60.0));
         let mut state = TempoState::default();
@@ -2504,7 +2508,7 @@ mod tests {
         let (message, _) = action_message(release);
         assert_eq!(
             view_api::transport_position_sample(message.as_ref().expect("transport message")),
-            Some(100)
+            Some(600)
         );
         assert_eq!(state.time_range_samples, Some((20, 80)));
     }
