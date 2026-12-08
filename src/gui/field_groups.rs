@@ -754,7 +754,7 @@ impl PendingOpsState {
         start: usize,
         length: usize,
         offset: usize,
-        wav_path: std::path::PathBuf,
+        source_path: std::path::PathBuf,
     ) -> Option<Task<Message>> {
         let key = Maolan::audio_clip_key(track_name, clip_name, start, length, offset);
         if !self.pending_peak_rebuilds.insert(key) {
@@ -765,7 +765,7 @@ impl PendingOpsState {
         let clip_name = clip_name.to_string();
         std::thread::spawn(move || {
             if Maolan::stream_audio_clip_peaks_to_queue(
-                &wav_path,
+                &source_path,
                 track_name.clone(),
                 clip_name.clone(),
                 start,

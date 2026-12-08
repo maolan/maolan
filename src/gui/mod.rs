@@ -9468,6 +9468,20 @@ mod tests {
     }
 
     #[test]
+    fn export_range_selection_updates_selected_range() {
+        let mut app = Maolan::default();
+        for range in [
+            ExportRange::Loop,
+            ExportRange::Punch,
+            ExportRange::All,
+            ExportRange::Session,
+        ] {
+            let _ = app.update(Message::ExportRangeSelected(range));
+            assert_eq!(app.transfer.export_range, range);
+        }
+    }
+
+    #[test]
     fn import_prepared_audio_peaks_stores_precomputed_peaks_by_clip_key() {
         let mut app = Maolan::default();
         let peaks = Arc::new(vec![vec![[0.1_f32, 0.4_f32], [-0.2_f32, 0.3_f32]]]);
@@ -9486,6 +9500,92 @@ mod tests {
             app.pending.pending_precomputed_peaks.get(&key),
             Some(&peaks)
         );
+    }
+
+    #[test]
+    fn add_clip_response_generates_missing_mp3_peaks() {
+        let _guard = AUDIO_PEAK_TEST_GUARD.lock().expect("lock audio peak test");
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let session_root = std::env::temp_dir().join(format!("maolan_open_mp3_peaks_{unique}"));
+        fs::create_dir_all(session_root.join("audio")).expect("create audio directory");
+        let source_path = session_root.join("audio/clip.mp3");
+        maolan_engine::audio_codec::encode_audio_to_file(
+            &source_path,
+            &[0.1; 2048],
+            1,
+            48_000,
+            maolan_engine::audio_codec::AudioEncodeFormat::Mp3,
+            maolan_engine::audio_codec::AudioDither::None,
+        )
+        .expect("write test MP3");
+        if let Ok(mut queue) = AUDIO_PEAK_UPDATES.lock() {
+            queue.clear();
+        }
+
+        let mut app = Maolan {
+            session_dir: Some(session_root.clone()),
+            ..Default::default()
+        };
+        app.state
+            .write()
+            .expect("state lock poisoned")
+            .tracks
+            .push(crate::state::Track::new(
+                "Track".to_string(),
+                0.0,
+                1,
+                1,
+                0,
+                0,
+            ));
+        let _ = app.update(Message::Response(Ok(Action::AddClip {
+            clip_id: "mp3-clip".to_string(),
+            name: "audio/clip.mp3".to_string(),
+            track_name: "Track".to_string(),
+            start: 0,
+            length: 2048,
+            offset: 0,
+            input_channel: 0,
+            muted: false,
+            reversed: false,
+            groove: None,
+            gain_db: 0.0,
+            peaks_file: None,
+            kind: Kind::Audio,
+            fade_enabled: false,
+            fade_in_samples: 0,
+            fade_out_samples: 0,
+            source_name: None,
+            source_offset: None,
+            source_length: None,
+            preview_name: None,
+            pitch_correction_points: Vec::new(),
+            pitch_correction_frame_likeness: None,
+            pitch_correction_inertia_ms: None,
+            pitch_correction_formant_compensation: None,
+            pitch_correction_detector: Default::default(),
+            pitch_correction_mode: Default::default(),
+            plugin_graph_json: None,
+        })));
+
+        let key = Maolan::audio_clip_key("Track", "audio/clip.mp3", 0, 2048, 0);
+        assert!(app.pending.pending_peak_rebuilds.contains(&key));
+        for _ in 0..100 {
+            let _ = app.update(Message::DrainAudioPeakUpdates);
+            if !app.pending.pending_peak_rebuilds.contains(&key) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        assert!(!app.pending.pending_peak_rebuilds.contains(&key));
+        let state = app.state.read().expect("state lock poisoned");
+        assert!(!state.tracks[0].audio.clips[0].peaks.is_empty());
+        drop(state);
+        fs::remove_dir_all(&session_root).expect("cleanup temp session");
     }
 
     #[test]

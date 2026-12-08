@@ -1583,6 +1583,7 @@ impl Maolan {
             | Message::TrackFreezePrepared { .. }
             | Message::TrackFreezeFlatten { .. }
             | Message::OpenExporter
+            | Message::ExportRangeSelected(_)
             | Message::MidiLearnMappingsPanelToggle
             | Message::MidiLearnMappingsReportRequest
             | Message::MidiLearnMappingsExportRequest
