@@ -1690,6 +1690,10 @@ pub struct StateData {
     pub piano_selecting_rect: Option<(Point, Point)>,
     pub piano_creating_note: Option<CreatingPianoNote>,
     pub piano_audition_notes: Vec<(String, u8)>,
+    pub piano_keyboard_dragging: bool,
+    pub piano_drag_audition_note: Option<u8>,
+    pub piano_drag_hovered_note: Option<usize>,
+    pub piano_drag_highlight_active: bool,
     pub piano_painted_notes: HashSet<PaintedMidiNoteKey>,
     pub piano_controller_lane: PianoControllerLane,
     pub piano_controller_lane_full_height: bool,
@@ -1784,6 +1788,8 @@ impl StateData {
     pub fn reset_piano_row_interaction(&mut self) {
         self.piano_selected_notes.clear();
         self.piano_dragging_notes = None;
+        self.piano_drag_hovered_note = None;
+        self.piano_drag_highlight_active = false;
         self.piano_resizing_note = None;
         self.piano_creating_note = None;
         self.piano_selecting_rect = None;
@@ -1986,6 +1992,10 @@ impl Default for StateData {
             piano_selecting_rect: None,
             piano_creating_note: None,
             piano_audition_notes: vec![],
+            piano_keyboard_dragging: false,
+            piano_drag_audition_note: None,
+            piano_drag_hovered_note: None,
+            piano_drag_highlight_active: false,
             piano_painted_notes: HashSet::new(),
             piano_controller_lane: PianoControllerLane::Controller,
             piano_controller_lane_full_height: false,

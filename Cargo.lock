@@ -5825,9 +5825,9 @@ dependencies = [
 
 [[package]]
 name = "maolan-engine"
-version = "0.4.35"
+version = "0.4.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02c9ca1806c7eb389ea3ff38be8253d788c7a7e5dffd5880d6723c69d56ba82a"
+checksum = "75b87baac752e5c450f968c6cda56185d6cbe3c7dcc9bface2455fd7b0f489e5"
 dependencies = [
  "alsa",
  "arc-swap",
@@ -5973,9 +5973,9 @@ dependencies = [
 
 [[package]]
 name = "maolan-widgets"
-version = "0.1.9"
+version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4177980cf1a0f8701c023d215e4d8262e49c1ca5ebb77b916d9f11ce5ad9a9"
+checksum = "d90ffbdb197942d4ebb20ca8f5c7fa273c09684e00c582c7f39ea34b096fc369"
 dependencies = [
  "bytemuck",
  "iced",

@@ -286,7 +286,11 @@ impl MIDIEdit {
                     } else {
                         maolan_widgets::piano::note_color(note.velocity, note.channel)
                     };
-                    let is_selected = state.piano_selected_notes.contains(&note_idx);
+                    let is_selected = if state.piano_drag_highlight_active {
+                        state.piano_drag_hovered_note == Some(note_idx)
+                    } else {
+                        state.piano_selected_notes.contains(&note_idx)
+                    };
                     let x = note.start_sample as f32 * pps;
                     let y = row_idx as f32 * drum_row_h + (drum_row_h - 10.0) / 2.0;
                     drum_layers.push(
@@ -347,6 +351,10 @@ impl MIDIEdit {
                 maolan_widgets::drum::DrumMessage::NoteSelected(idx) => {
                     Message::DrumNoteSelected(idx)
                 }
+                maolan_widgets::drum::DrumMessage::NoteDragHover { note_index } => {
+                    Message::DrumNoteDragHover { note_index }
+                }
+                maolan_widgets::drum::DrumMessage::NoteDragEnd => Message::DrumNoteDragEnd,
                 maolan_widgets::drum::DrumMessage::ClearSelection => {
                     Message::DrumNoteSelected(usize::MAX)
                 }
@@ -397,6 +405,7 @@ impl MIDIEdit {
                 .iter()
                 .enumerate()
                 .fold(column![], |col, (idx, pitch)| {
+                    let active = state.piano_drag_audition_note == Some(*pitch);
                     let name = if show_note_names {
                         visible_names
                             .get(pitch)
@@ -426,7 +435,9 @@ impl MIDIEdit {
                             .height(Length::Fixed(drum_row_h))
                             .padding([2, 4])
                             .style(move |_theme| container::Style {
-                                background: Some(Background::Color(if idx % 2 == 0 {
+                                background: Some(Background::Color(if active {
+                                    Color::from_rgb(0.0, 0.5, 1.0)
+                                } else if idx % 2 == 0 {
                                     Color::from_rgba(0.10, 0.10, 0.12, 1.0)
                                 } else {
                                     Color::from_rgba(0.13, 0.13, 0.15, 1.0)
@@ -434,12 +445,13 @@ impl MIDIEdit {
                                 ..container::Style::default()
                             }),
                         )
-                        .on_press(Message::DrumKeyPressed(*pitch, 100))
-                        .on_release(Message::DrumKeyReleased(*pitch)),
+                        .on_enter(Message::PianoKeyHover(Some((*pitch, 100))))
+                        .on_press(Message::PianoKeyPressed(*pitch, 100))
+                        .on_release(Message::PianoKeyReleased(*pitch)),
                     )
                 });
 
-            container(sidebar_rows)
+            container(mouse_area(sidebar_rows).on_exit(Message::PianoKeyHover(None)))
                 .width(Length::Fixed(KEYBOARD_WIDTH))
                 .height(Length::Fill)
                 .style(move |_theme| container::Style {
@@ -521,6 +533,7 @@ impl MIDIEdit {
                 &pitch_rows,
             );
 
+            let active_pitch = state.piano_drag_audition_note;
             let keyboard = (0..OCTAVES).fold(column![], |col, octave_idx| {
                 let octave = (OCTAVES - 1 - octave_idx) as u8;
                 let octave_h = piano::octave_note_count(octave) as f32
@@ -529,21 +542,41 @@ impl MIDIEdit {
                         .max(1.0);
                 let names = visible_names.clone();
                 col.push(
-                    container(
-                        maolan_widgets::iced::widget::canvas(
-                            OctaveKeyboard::new(
-                                octave,
-                                names,
-                                Message::PianoKeyPressed,
-                                Message::PianoKeyReleased,
+                    mouse_area(
+                        container(
+                            maolan_widgets::iced::widget::canvas(
+                                OctaveKeyboard::new(
+                                    octave,
+                                    names,
+                                    Message::PianoKeyPressed,
+                                    Message::PianoKeyReleased,
+                                )
+                                .with_highlighted_pitch(active_pitch)
+                                .with_orientation(Orientation::Degree270),
                             )
-                            .with_orientation(Orientation::Degree270),
+                            .width(Length::Fixed(KEYBOARD_WIDTH))
+                            .height(Length::Fixed(octave_h)),
                         )
-                        .width(Length::Fixed(KEYBOARD_WIDTH))
-                        .height(Length::Fixed(octave_h)),
+                        .id(Id::from(format!("kb_{octave}_{}", visible_names.len())))
+                        .padding(0),
                     )
-                    .id(Id::from(format!("kb_{octave}_{}", visible_names.len())))
-                    .padding(0),
+                    .on_move(move |position| {
+                        let bounds = maolan_widgets::iced::Rectangle {
+                            x: 0.0,
+                            y: 0.0,
+                            width: KEYBOARD_WIDTH,
+                            height: octave_h,
+                        };
+                        Message::PianoKeyHover(
+                            maolan_widgets::piano::note_at_in_range(
+                                position,
+                                bounds,
+                                Orientation::Degree270,
+                                piano::octave_note_count(octave),
+                            )
+                            .map(|(key, velocity)| (octave * 12 + key, velocity)),
+                        )
+                    }),
                 )
             });
             let keyboard = if hide_out_of_scale {
@@ -573,11 +606,15 @@ impl MIDIEdit {
                             .width(Length::Fixed(KEYBOARD_WIDTH))
                             .height(Length::Fixed(row_h))
                             .style(move |_| container::Style {
-                                background: Some(Background::Color(if black {
-                                    Color::BLACK
-                                } else {
-                                    Color::WHITE
-                                })),
+                                background: Some(Background::Color(
+                                    if active_pitch == Some(pitch) {
+                                        Color::from_rgb(0.0, 0.5, 1.0)
+                                    } else if black {
+                                        Color::BLACK
+                                    } else {
+                                        Color::WHITE
+                                    },
+                                )),
                                 text_color: Some(if black { Color::WHITE } else { Color::BLACK }),
                                 border: Border {
                                     width: 0.5,
@@ -587,6 +624,7 @@ impl MIDIEdit {
                                 ..container::Style::default()
                             }),
                         )
+                        .on_enter(Message::PianoKeyHover(Some((pitch, 100))))
                         .on_press(Message::PianoKeyPressed(pitch, 100))
                         .on_release(Message::PianoKeyReleased(pitch)),
                     )
@@ -597,7 +635,7 @@ impl MIDIEdit {
             container(
                 keyboard
                     .width(Length::Fixed(KEYBOARD_WIDTH))
-                    .height(Length::Fill),
+                    .height(Length::Shrink),
             )
             .width(Length::Fixed(KEYBOARD_WIDTH))
             .height(Length::Fill)
@@ -1073,6 +1111,8 @@ impl MIDIEdit {
                 on_scroll_xy: |x, y| Message::PianoScrollChanged { x, y },
             },
         );
+
+        let keyboard_scroll = mouse_area(keyboard_scroll).on_exit(Message::PianoKeyHover(None));
 
         let ctrl_scroll = scrollable(
             container(ctrl_content)

@@ -90,6 +90,7 @@ pub struct DragState {
 /// plugin-add flows.
 #[derive(Debug, Default)]
 pub struct PendingOpsState {
+    pub audition_sender: Option<tokio::sync::mpsc::UnboundedSender<Action>>,
     pub collect_to_session_operation: Option<CollectToSessionOperation>,
     pub pending_save_path: Option<String>,
     pub pending_save_tracks: std::collections::HashSet<String>,

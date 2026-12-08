@@ -219,8 +219,11 @@ impl Program<Message> for PianoRollInteraction {
                             }));
                         }
                         DraggingMode::DraggingNotes => {
+                            let note_index =
+                                self.note_at_position(position, row_h, pps, notes, scale_filter);
                             return Some(CanvasAction::publish(Message::PianoNotesDrag {
                                 position,
+                                note_index,
                             }));
                         }
                         DraggingMode::ResizingNote => {
@@ -363,7 +366,13 @@ impl Program<Message> for PianoRollInteraction {
             .piano_hide_out_of_scale
             .then_some((app_state.piano_scale_root, app_state.piano_scale));
         let rows = app_state.piano_pitch_rows();
-        let selected_notes = &app_state.piano_selected_notes;
+        let hovered_notes: std::collections::HashSet<usize> =
+            app_state.piano_drag_hovered_note.into_iter().collect();
+        let selected_notes = if app_state.piano_drag_highlight_active {
+            &hovered_notes
+        } else {
+            &app_state.piano_selected_notes
+        };
         let selecting_rect = app_state.piano_selecting_rect;
         let dragging_notes = app_state.piano_dragging_notes.as_ref();
         let resizing_note = app_state.piano_resizing_note.as_ref();
@@ -799,8 +808,65 @@ mod tests {
             )
             .expect("drag action");
         assert!(
-            matches!(action_message(drag).0, Some(Message::PianoNotesDrag { position }) if position == Point::new(40.0, 320.0))
+            matches!(action_message(drag).0, Some(Message::PianoNotesDrag { position, .. }) if position == Point::new(40.0, 320.0))
         );
+
+        let leave = interaction
+            .update(
+                &mut state,
+                &Event::Mouse(mouse::Event::CursorMoved {
+                    position: Point::new(500.0, 700.0),
+                }),
+                bounds,
+                mouse::Cursor::Unavailable,
+            )
+            .expect("leave notes");
+        assert!(matches!(
+            action_message(leave).0,
+            Some(Message::PianoNotesDrag {
+                note_index: None,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn drag_over_note_reports_its_index() {
+        let note = crate::state::PianoNote {
+            start_sample: 10,
+            length_samples: 20,
+            pitch: 60,
+            velocity: 100,
+            channel: 0,
+            mpe: Default::default(),
+        };
+        let interaction = PianoRollInteraction::new(piano_state_with_note(note), 1.0);
+        let row_h =
+            (WHITE_KEY_HEIGHT * WHITE_KEYS_PER_OCTAVE as f32 / NOTES_PER_OCTAVE as f32).max(1.0);
+        let position = Point::new(
+            20.0,
+            usize::from(PITCH_MAX.saturating_sub(60)) as f32 * row_h + 2.0,
+        );
+        let mut state = PianoRollInteractionState {
+            drag_start: Some(position),
+            dragging_mode: DraggingMode::DraggingNotes,
+            ..Default::default()
+        };
+        let action = interaction
+            .update(
+                &mut state,
+                &Event::Mouse(mouse::Event::CursorMoved { position }),
+                Rectangle::new(Point::ORIGIN, Size::new(400.0, 600.0)),
+                mouse::Cursor::Available(position),
+            )
+            .expect("drag action");
+        assert!(matches!(
+            action_message(action).0,
+            Some(Message::PianoNotesDrag {
+                note_index: Some(0),
+                ..
+            })
+        ));
     }
 
     #[test]
