@@ -1555,11 +1555,15 @@ impl Maolan {
                 }
                 let audition_notes = {
                     let mut state = self.state.write().expect("state lock poisoned");
+                    state.piano_keyboard_dragging = false;
+                    state.piano_drag_audition_note = None;
+                    state.piano_drag_hovered_note = None;
+                    state.piano_drag_highlight_active = false;
                     std::mem::take(&mut state.piano_audition_notes)
                 };
                 if !audition_notes.is_empty() {
                     return Task::batch(audition_notes.into_iter().map(|(track_name, note)| {
-                        self.send(Action::PianoKey {
+                        self.send_audition(Action::PianoKey {
                             track_name,
                             note,
                             velocity: 0,

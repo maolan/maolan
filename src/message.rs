@@ -1691,14 +1691,14 @@ pub enum Message {
     },
     PianoKeyPressed(u8, u8),
     PianoKeyReleased(u8),
-    DrumKeyPressed(u8, u8),
-    DrumKeyReleased(u8),
+    PianoKeyHover(Option<(u8, u8)>),
     PianoNoteClick {
         note_index: usize,
         position: Point,
     },
     PianoNotesDrag {
         position: Point,
+        note_index: Option<usize>,
     },
     PianoNotesEndDrag,
     PitchCorrectionPointClick {
@@ -1789,6 +1789,10 @@ pub enum Message {
         sample: usize,
     },
     DrumNoteSelected(usize),
+    DrumNoteDragHover {
+        note_index: Option<usize>,
+    },
+    DrumNoteDragEnd,
     DrumNoteCreate {
         start_sample: usize,
         end_sample: usize,

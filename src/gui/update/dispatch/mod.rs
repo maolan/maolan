@@ -1499,9 +1499,8 @@ impl Maolan {
             | Message::PianoRpnKindSelected(_)
             | Message::PianoNrpnKindSelected(_)
             | Message::PianoKeyPressed(_, _)
+            | Message::PianoKeyHover(_)
             | Message::PianoKeyReleased(_)
-            | Message::DrumKeyPressed(_, _)
-            | Message::DrumKeyReleased(_)
             | Message::PianoNoteClick { .. }
             | Message::PianoNotesDrag { .. }
             | Message::PianoNotesEndDrag
@@ -1545,6 +1544,8 @@ impl Maolan {
             | Message::PianoDeleteSelectedNotes
             | Message::PianoDeleteNotes { .. }
             | Message::DrumNoteSelected(_)
+            | Message::DrumNoteDragHover { .. }
+            | Message::DrumNoteDragEnd
             | Message::DrumNoteCreate { .. }
             | Message::DrumNoteDelete(_)
             | Message::DrumNoteMove { .. }
@@ -2865,7 +2866,7 @@ mod tests {
         });
         assert_eq!(
             app.handle_piano_message(Message::PianoNotesEndDrag).units(),
-            0
+            1
         );
 
         for resize_start in [true, false] {
@@ -2918,5 +2919,95 @@ mod tests {
         assert_eq!(dragging.note_indices.len(), 2);
         assert!(dragging.note_indices.contains(&0));
         assert!(dragging.note_indices.contains(&1));
+    }
+
+    #[test]
+    fn drag_audition_switches_notes_and_stops_in_both_editors() {
+        fn pitches(app: &Maolan) -> Vec<u8> {
+            let state = app.state.read().expect("state lock poisoned");
+            state
+                .piano_audition_notes
+                .iter()
+                .map(|(_, note)| *note)
+                .collect()
+        }
+
+        fn highlight(app: &Maolan) -> (bool, Option<usize>) {
+            let state = app.state.read().expect("state lock poisoned");
+            (
+                state.piano_drag_highlight_active,
+                state.piano_drag_hovered_note,
+            )
+        }
+
+        let notes = || {
+            vec![
+                crate::state::PianoNote {
+                    start_sample: 100,
+                    length_samples: 10,
+                    pitch: 60,
+                    velocity: 100,
+                    channel: 0,
+                    mpe: Default::default(),
+                },
+                crate::state::PianoNote {
+                    start_sample: 200,
+                    length_samples: 10,
+                    pitch: 64,
+                    velocity: 100,
+                    channel: 0,
+                    mpe: Default::default(),
+                },
+            ]
+        };
+        let position = Point::new(10.0, 20.0);
+
+        let mut piano = app_with_drum_notes(notes());
+        let _ = piano.handle_piano_message(Message::PianoNoteClick {
+            note_index: 0,
+            position,
+        });
+        assert_eq!(pitches(&piano), [60]);
+        assert_eq!(highlight(&piano), (true, Some(0)));
+        let _ = piano.handle_piano_message(Message::PianoNotesDrag {
+            position,
+            note_index: Some(1),
+        });
+        assert_eq!(pitches(&piano), [64]);
+        assert_eq!(highlight(&piano), (true, Some(1)));
+        let _ = piano.handle_piano_message(Message::PianoNotesDrag {
+            position,
+            note_index: None,
+        });
+        assert!(pitches(&piano).is_empty());
+        assert_eq!(highlight(&piano), (true, None));
+        let _ = piano.handle_piano_message(Message::PianoNotesDrag {
+            position,
+            note_index: Some(1),
+        });
+        assert_eq!(pitches(&piano), [64]);
+        let _ = piano.handle_piano_message(Message::PianoNotesEndDrag);
+        assert!(pitches(&piano).is_empty());
+        assert_eq!(highlight(&piano), (false, None));
+
+        let mut drum = app_with_drum_notes(notes());
+        let _ = drum.handle_piano_message(Message::DrumNoteSelected(0));
+        assert_eq!(pitches(&drum), [60]);
+        assert_eq!(highlight(&drum), (true, Some(0)));
+        let _ = drum.handle_piano_message(Message::DrumNoteDragHover {
+            note_index: Some(1),
+        });
+        assert_eq!(pitches(&drum), [64]);
+        assert_eq!(highlight(&drum), (true, Some(1)));
+        let _ = drum.handle_piano_message(Message::DrumNoteDragHover { note_index: None });
+        assert!(pitches(&drum).is_empty());
+        assert_eq!(highlight(&drum), (true, None));
+        let _ = drum.handle_piano_message(Message::DrumNoteDragHover {
+            note_index: Some(1),
+        });
+        assert_eq!(pitches(&drum), [64]);
+        let _ = drum.handle_piano_message(Message::DrumNoteDragEnd);
+        assert!(pitches(&drum).is_empty());
+        assert_eq!(highlight(&drum), (false, None));
     }
 }

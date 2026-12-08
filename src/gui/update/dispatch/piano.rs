@@ -1,6 +1,31 @@
 use super::*;
 
 impl Maolan {
+    // Enqueue during update so rapid presses, pitch changes and releases reach
+    // the engine in pointer-event order, even when its channel is full.
+    pub(super) fn send_audition(&mut self, action: Action) -> Task<Message> {
+        if let Some(sender) = &self.pending.audition_sender
+            && !sender.is_closed()
+        {
+            return match sender.send(action) {
+                Ok(()) => Task::none(),
+                Err(_) => Task::done(Message::Response(Err("Audition channel closed".into()))),
+            };
+        }
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        sender.send(action).expect("new receiver is open");
+        self.pending.audition_sender = Some(sender);
+        Task::perform(
+            async move {
+                while let Some(action) = receiver.recv().await {
+                    CLIENT.send(EngineMessage::Request(action)).await?;
+                }
+                Ok(())
+            },
+            Message::SendMessageFinished,
+        )
+    }
+
     fn audition_note(&mut self, note: u8, velocity: u8, on: bool) -> Task<Message> {
         let track_name = {
             let mut state = self.state.write().expect("state lock poisoned");
@@ -24,12 +49,32 @@ impl Maolan {
                 state.piano_audition_notes.remove(index).0
             }
         };
-        self.send(Action::PianoKey {
+        self.send_audition(Action::PianoKey {
             track_name,
             note,
             velocity: if on { velocity } else { 0 },
             on,
         })
+    }
+
+    fn set_drag_audition_note(&mut self, next: Option<(u8, u8)>) -> Task<Message> {
+        let previous = {
+            let mut state = self.state.write().expect("state lock poisoned");
+            let previous = state.piano_drag_audition_note;
+            if previous == next.map(|(note, _)| note) {
+                return Task::none();
+            }
+            state.piano_drag_audition_note = next.map(|(note, _)| note);
+            previous
+        };
+        let mut tasks = Vec::new();
+        if let Some(note) = previous {
+            tasks.push(self.audition_note(note, 0, false));
+        }
+        if let Some((note, velocity)) = next {
+            tasks.push(self.audition_note(note, velocity, true));
+        }
+        Task::batch(tasks)
     }
 
     pub(super) fn handle_piano_message(&mut self, message: Message) -> Task<Message> {
@@ -175,16 +220,28 @@ impl Maolan {
                 state.piano_sysex_panel_open = false;
             }
             Message::PianoKeyPressed(note, velocity) => {
-                return self.audition_note(note, velocity, true);
+                self.state
+                    .write()
+                    .expect("state lock poisoned")
+                    .piano_keyboard_dragging = true;
+                return self.set_drag_audition_note(Some((note, velocity)));
             }
-            Message::PianoKeyReleased(note) => {
-                return self.audition_note(note, 0, false);
+            Message::PianoKeyHover(next) => {
+                if self
+                    .state
+                    .read()
+                    .expect("state lock poisoned")
+                    .piano_keyboard_dragging
+                {
+                    return self.set_drag_audition_note(next);
+                }
             }
-            Message::DrumKeyPressed(note, velocity) => {
-                return self.audition_note(note, velocity, true);
-            }
-            Message::DrumKeyReleased(note) => {
-                return self.audition_note(note, 0, false);
+            Message::PianoKeyReleased(_) => {
+                self.state
+                    .write()
+                    .expect("state lock poisoned")
+                    .piano_keyboard_dragging = false;
+                return self.set_drag_audition_note(None);
             }
             Message::PianoNoteClick {
                 note_index,
@@ -223,142 +280,178 @@ impl Maolan {
                         original_notes,
                     });
                 }
+                state.piano_drag_highlight_active = true;
+                state.piano_drag_hovered_note = Some(note_index);
+                let audition = state
+                    .piano
+                    .as_ref()
+                    .and_then(|piano| piano.notes.get(note_index))
+                    .map(|note| (note.pitch, note.velocity));
+                drop(state);
+                return self.set_drag_audition_note(audition);
             }
-            Message::PianoNotesDrag { position } => {
+            Message::PianoNotesDrag {
+                position,
+                note_index,
+            } => {
                 let mut state = self.state.write().expect("state lock poisoned");
                 if let Some(ref mut dragging) = state.piano_dragging_notes {
                     dragging.current_point = position;
                 }
+                state.piano_drag_hovered_note = note_index;
+                let audition = note_index.and_then(|index| {
+                    state
+                        .piano
+                        .as_ref()
+                        .and_then(|piano| piano.notes.get(index))
+                        .map(|note| (note.pitch, note.velocity))
+                });
+                drop(state);
+                return self.set_drag_audition_note(audition);
             }
             Message::PianoNotesEndDrag => {
-                let mut state = self.state.write().expect("state lock poisoned");
-                let copy = state.copy_modifier();
-                if let Some(dragging) = state.piano_dragging_notes.take() {
-                    let zoom_x = state.piano_zoom_x;
-                    let zoom_y = state.piano_zoom_y;
-                    let tempo = state.tempo.max(1.0);
-                    let tsig_num = state.time_signature_num.max(1) as f32;
-                    let tsig_denom = state.time_signature_denom.max(1) as f32;
-                    let row_h = ((14.0 * 7.0 / 12.0) * zoom_y).max(1.0);
-                    let tracks_width = match state.tracks_width {
-                        Length::Fixed(v) => v,
-                        _ => 200.0,
-                    };
-                    let editor_width = (self.size.width - tracks_width - 3.0).max(1.0);
-                    let samples_per_beat = (self.transport.playback_rate_hz as f32 * 60.0 / tempo)
-                        * (4.0 / tsig_denom);
-                    let samples_per_bar = samples_per_beat * tsig_num;
-                    let total_samples = (samples_per_bar * self.ui.zoom_visible_bars).max(1.0);
-                    let pps = ((editor_width / total_samples) * zoom_x).max(1.0e-6);
+                {
+                    let mut state = self.state.write().expect("state lock poisoned");
+                    state.piano_drag_hovered_note = None;
+                    state.piano_drag_highlight_active = false;
+                }
+                let stop_audition = self.set_drag_audition_note(None);
+                let edit_task = (|| {
+                    let mut state = self.state.write().expect("state lock poisoned");
+                    let copy = state.copy_modifier();
+                    if let Some(dragging) = state.piano_dragging_notes.take() {
+                        let zoom_x = state.piano_zoom_x;
+                        let zoom_y = state.piano_zoom_y;
+                        let tempo = state.tempo.max(1.0);
+                        let tsig_num = state.time_signature_num.max(1) as f32;
+                        let tsig_denom = state.time_signature_denom.max(1) as f32;
+                        let row_h = ((14.0 * 7.0 / 12.0) * zoom_y).max(1.0);
+                        let tracks_width = match state.tracks_width {
+                            Length::Fixed(v) => v,
+                            _ => 200.0,
+                        };
+                        let editor_width = (self.size.width - tracks_width - 3.0).max(1.0);
+                        let samples_per_beat = (self.transport.playback_rate_hz as f32 * 60.0
+                            / tempo)
+                            * (4.0 / tsig_denom);
+                        let samples_per_bar = samples_per_beat * tsig_num;
+                        let total_samples = (samples_per_bar * self.ui.zoom_visible_bars).max(1.0);
+                        let pps = ((editor_width / total_samples) * zoom_x).max(1.0e-6);
 
-                    let delta_x = dragging.current_point.x - dragging.start_point.x;
-                    let delta_y = dragging.current_point.y - dragging.start_point.y;
+                        let delta_x = dragging.current_point.x - dragging.start_point.x;
+                        let delta_y = dragging.current_point.y - dragging.start_point.y;
 
-                    let delta_samples = (delta_x / pps) as i64;
-                    let pitch_rows = state.piano_pitch_rows();
-                    let delta_rows = (delta_y / row_h).round();
+                        let delta_samples = (delta_x / pps) as i64;
+                        let pitch_rows = state.piano_pitch_rows();
+                        let delta_rows = (delta_y / row_h).round();
 
-                    if !copy && delta_samples == 0 && delta_rows == 0.0 {
-                        return Task::none();
-                    }
-
-                    let snap_sample = |sample: f32| -> usize {
-                        if matches!(
-                            self.timing.midi_snap_mode,
-                            crate::message::SnapMode::NoSnap | crate::message::SnapMode::Clips
-                        ) {
-                            return sample.max(0.0) as usize;
-                        }
-                        self.timing
-                            .midi_snap_mode
-                            .snap_sample_drag(
-                                sample,
-                                delta_samples as f32,
-                                samples_per_beat,
-                                samples_per_bar,
-                            )
-                            .max(0.0) as usize
-                    };
-
-                    if copy && let Some(piano) = state.piano.as_ref() {
-                        let track_name = piano.track_idx.clone();
-                        let clip_idx = piano.clip_index;
-                        let insert_base = piano.notes.len();
-
-                        let notes: Vec<(usize, maolan_engine::message::MidiNoteData)> = dragging
-                            .original_notes
-                            .iter()
-                            .enumerate()
-                            .map(|(offset, note)| {
-                                let new_start =
-                                    snap_sample(note.start_sample as f32 + delta_samples as f32);
-                                let new_pitch = pitch_rows.shift(note.pitch, delta_rows);
-                                (
-                                    insert_base + offset,
-                                    maolan_engine::message::MidiNoteData {
-                                        start_sample: new_start,
-                                        length_samples: note.length_samples,
-                                        pitch: new_pitch,
-                                        velocity: note.velocity,
-                                        channel: note.channel,
-                                        mpe: mpe_widgets_to_engine(&note.mpe),
-                                    },
-                                )
-                            })
-                            .collect();
-
-                        state.piano_selected_notes.clear();
-                        drop(state);
-                        return self.send(Action::InsertMidiNotes {
-                            track_name,
-                            clip_index: clip_idx,
-                            notes,
-                        });
-                    }
-
-                    if let Some(piano) = state.piano.as_mut() {
-                        let track_name = piano.track_idx.clone();
-                        let clip_idx = piano.clip_index;
-
-                        let mut changed = false;
-                        for &note_idx in &dragging.note_indices {
-                            if let Some(note) = piano.notes.get_mut(note_idx) {
-                                let new_start =
-                                    snap_sample(note.start_sample as f32 + delta_samples as f32);
-                                let new_pitch = pitch_rows.shift(note.pitch, delta_rows);
-                                changed |=
-                                    (new_start, new_pitch) != (note.start_sample, note.pitch);
-                                note.start_sample = new_start;
-                                note.pitch = new_pitch;
-                            }
-                        }
-
-                        if !changed {
+                        if !copy && delta_samples == 0 && delta_rows == 0.0 {
                             return Task::none();
                         }
 
-                        let new_notes: Vec<maolan_engine::message::MidiNoteData> = dragging
-                            .note_indices
-                            .iter()
-                            .filter_map(|&idx| piano.notes.get(idx))
-                            .map(piano_note_to_engine)
-                            .collect();
-                        let old_notes: Vec<maolan_engine::message::MidiNoteData> = dragging
-                            .original_notes
-                            .iter()
-                            .map(piano_note_to_engine)
-                            .collect();
+                        let snap_sample = |sample: f32| -> usize {
+                            if matches!(
+                                self.timing.midi_snap_mode,
+                                crate::message::SnapMode::NoSnap | crate::message::SnapMode::Clips
+                            ) {
+                                return sample.max(0.0) as usize;
+                            }
+                            self.timing
+                                .midi_snap_mode
+                                .snap_sample_drag(
+                                    sample,
+                                    delta_samples as f32,
+                                    samples_per_beat,
+                                    samples_per_bar,
+                                )
+                                .max(0.0) as usize
+                        };
 
-                        drop(state);
-                        return self.send(Action::ModifyMidiNotes {
-                            track_name,
-                            clip_index: clip_idx,
-                            note_indices: dragging.note_indices,
-                            new_notes,
-                            old_notes,
-                        });
+                        if copy && let Some(piano) = state.piano.as_ref() {
+                            let track_name = piano.track_idx.clone();
+                            let clip_idx = piano.clip_index;
+                            let insert_base = piano.notes.len();
+
+                            let notes: Vec<(usize, maolan_engine::message::MidiNoteData)> =
+                                dragging
+                                    .original_notes
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(offset, note)| {
+                                        let new_start = snap_sample(
+                                            note.start_sample as f32 + delta_samples as f32,
+                                        );
+                                        let new_pitch = pitch_rows.shift(note.pitch, delta_rows);
+                                        (
+                                            insert_base + offset,
+                                            maolan_engine::message::MidiNoteData {
+                                                start_sample: new_start,
+                                                length_samples: note.length_samples,
+                                                pitch: new_pitch,
+                                                velocity: note.velocity,
+                                                channel: note.channel,
+                                                mpe: mpe_widgets_to_engine(&note.mpe),
+                                            },
+                                        )
+                                    })
+                                    .collect();
+
+                            state.piano_selected_notes.clear();
+                            drop(state);
+                            return self.send(Action::InsertMidiNotes {
+                                track_name,
+                                clip_index: clip_idx,
+                                notes,
+                            });
+                        }
+
+                        if let Some(piano) = state.piano.as_mut() {
+                            let track_name = piano.track_idx.clone();
+                            let clip_idx = piano.clip_index;
+
+                            let mut changed = false;
+                            for &note_idx in &dragging.note_indices {
+                                if let Some(note) = piano.notes.get_mut(note_idx) {
+                                    let new_start = snap_sample(
+                                        note.start_sample as f32 + delta_samples as f32,
+                                    );
+                                    let new_pitch = pitch_rows.shift(note.pitch, delta_rows);
+                                    changed |=
+                                        (new_start, new_pitch) != (note.start_sample, note.pitch);
+                                    note.start_sample = new_start;
+                                    note.pitch = new_pitch;
+                                }
+                            }
+
+                            if !changed {
+                                return Task::none();
+                            }
+
+                            let new_notes: Vec<maolan_engine::message::MidiNoteData> = dragging
+                                .note_indices
+                                .iter()
+                                .filter_map(|&idx| piano.notes.get(idx))
+                                .map(piano_note_to_engine)
+                                .collect();
+                            let old_notes: Vec<maolan_engine::message::MidiNoteData> = dragging
+                                .original_notes
+                                .iter()
+                                .map(piano_note_to_engine)
+                                .collect();
+
+                            drop(state);
+                            return self.send(Action::ModifyMidiNotes {
+                                track_name,
+                                clip_index: clip_idx,
+                                note_indices: dragging.note_indices,
+                                new_notes,
+                                old_notes,
+                            });
+                        }
                     }
-                }
+                    Task::none()
+                })();
+                return Task::batch(vec![stop_audition, edit_task]);
             }
             Message::PitchCorrectionPointClick {
                 point_index,
@@ -1433,6 +1526,38 @@ impl Maolan {
                     state.piano_selected_notes.clear();
                     state.piano_selected_notes.insert(note_index);
                 }
+                if note_index != usize::MAX {
+                    state.piano_drag_highlight_active = true;
+                    state.piano_drag_hovered_note = Some(note_index);
+                    let audition = state
+                        .piano
+                        .as_ref()
+                        .and_then(|piano| piano.notes.get(note_index))
+                        .map(|note| (note.pitch, note.velocity));
+                    drop(state);
+                    return self.set_drag_audition_note(audition);
+                }
+            }
+            Message::DrumNoteDragHover { note_index } => {
+                let audition = {
+                    let mut state = self.state.write().expect("state lock poisoned");
+                    state.piano_drag_hovered_note = note_index;
+                    note_index.and_then(|index| {
+                        state
+                            .piano
+                            .as_ref()
+                            .and_then(|piano| piano.notes.get(index))
+                            .map(|note| (note.pitch, note.velocity))
+                    })
+                };
+                return self.set_drag_audition_note(audition);
+            }
+            Message::DrumNoteDragEnd => {
+                let mut state = self.state.write().expect("state lock poisoned");
+                state.piano_drag_hovered_note = None;
+                state.piano_drag_highlight_active = false;
+                drop(state);
+                return self.set_drag_audition_note(None);
             }
             Message::DrumNoteCreate {
                 start_sample,
@@ -1459,92 +1584,46 @@ impl Maolan {
                 );
             }
             Message::DrumNoteDelete(note_index) => {
-                let mut state = self.state.write().expect("state lock poisoned");
-                if let Some(piano) = state.piano.as_mut() {
-                    let track_name = piano.track_idx.clone();
-                    let clip_idx = piano.clip_index;
-                    if let Some(note) = piano.notes.get(note_index) {
-                        let deleted_note = piano_note_to_engine(note);
-                        state.piano_selected_notes.clear();
-                        drop(state);
-                        return self.send(Action::DeleteMidiNotes {
-                            track_name,
-                            clip_index: clip_idx,
-                            note_indices: vec![note_index],
-                            deleted_notes: vec![(note_index, deleted_note)],
-                        });
-                    }
+                {
+                    let mut state = self.state.write().expect("state lock poisoned");
+                    state.piano_drag_hovered_note = None;
+                    state.piano_drag_highlight_active = false;
                 }
+                let stop_audition = self.set_drag_audition_note(None);
+                let edit_task = (|| {
+                    let mut state = self.state.write().expect("state lock poisoned");
+                    if let Some(piano) = state.piano.as_mut() {
+                        let track_name = piano.track_idx.clone();
+                        let clip_idx = piano.clip_index;
+                        if let Some(note) = piano.notes.get(note_index) {
+                            let deleted_note = piano_note_to_engine(note);
+                            state.piano_selected_notes.clear();
+                            drop(state);
+                            return self.send(Action::DeleteMidiNotes {
+                                track_name,
+                                clip_index: clip_idx,
+                                note_indices: vec![note_index],
+                                deleted_notes: vec![(note_index, deleted_note)],
+                            });
+                        }
+                    }
+                    Task::none()
+                })();
+                return Task::batch(vec![stop_audition, edit_task]);
             }
             Message::DrumNoteMove {
                 note_index,
                 delta_samples,
                 target_pitch,
             } => {
-                let (
-                    track_name,
-                    clip_idx,
-                    snapped_delta_samples,
-                    target_indices,
-                    drum_rows,
-                    row_delta,
-                    copy,
-                ) = {
-                    let state = self.state.read().expect("state lock poisoned");
-                    let Some(piano) = state.piano.as_ref() else {
-                        return Task::none();
-                    };
-                    let copy = state.copy_modifier();
-                    let track_name = piano.track_idx.clone();
-                    let clip_idx = piano.clip_index;
-                    let tempo = state.tempo.max(1.0);
-                    let tsig_num = state.time_signature_num.max(1) as f32;
-                    let tsig_denom = state.time_signature_denom.max(1) as f32;
-                    let samples_per_beat = (self.transport.playback_rate_hz as f32 * 60.0 / tempo)
-                        * (4.0 / tsig_denom);
-                    let samples_per_bar = samples_per_beat * tsig_num;
-                    let snapped_delta_samples = Self::midi_drag_delta_samples(
-                        self.timing.midi_snap_mode,
-                        delta_samples,
-                        samples_per_beat,
-                        samples_per_bar,
-                    );
-                    let target_indices: Vec<usize> = if state.piano_selected_notes.is_empty() {
-                        vec![note_index]
-                    } else {
-                        state.piano_selected_notes.iter().copied().collect()
-                    };
-                    let mut drum_rows: Vec<u8> = piano
-                        .notes
-                        .iter()
-                        .map(|n| n.pitch)
-                        .collect::<std::collections::HashSet<_>>()
-                        .into_iter()
-                        .collect();
-                    for (pitch, _) in crate::consts::gm_drum_map::GM_DRUM_MAP {
-                        if !drum_rows.contains(pitch) {
-                            drum_rows.push(*pitch);
-                        }
-                    }
-                    for pitch in piano.midnam_note_names.keys() {
-                        if !drum_rows.contains(pitch) {
-                            drum_rows.push(*pitch);
-                        }
-                    }
-                    if !drum_rows.contains(&target_pitch) {
-                        drum_rows.push(target_pitch);
-                    }
-                    drum_rows.sort();
-                    let row_delta = piano
-                        .notes
-                        .get(note_index)
-                        .and_then(|note| {
-                            let start_row = drum_rows.iter().position(|&p| p == note.pitch)?;
-                            let target_row = drum_rows.iter().position(|&p| p == target_pitch)?;
-                            Some(target_row as isize - start_row as isize)
-                        })
-                        .unwrap_or(0);
-                    (
+                {
+                    let mut state = self.state.write().expect("state lock poisoned");
+                    state.piano_drag_hovered_note = None;
+                    state.piano_drag_highlight_active = false;
+                }
+                let stop_audition = self.set_drag_audition_note(None);
+                let edit_task = (|| {
+                    let (
                         track_name,
                         clip_idx,
                         snapped_delta_samples,
@@ -1552,20 +1631,129 @@ impl Maolan {
                         drum_rows,
                         row_delta,
                         copy,
-                    )
-                };
+                    ) = {
+                        let state = self.state.read().expect("state lock poisoned");
+                        let Some(piano) = state.piano.as_ref() else {
+                            return Task::none();
+                        };
+                        let copy = state.copy_modifier();
+                        let track_name = piano.track_idx.clone();
+                        let clip_idx = piano.clip_index;
+                        let tempo = state.tempo.max(1.0);
+                        let tsig_num = state.time_signature_num.max(1) as f32;
+                        let tsig_denom = state.time_signature_denom.max(1) as f32;
+                        let samples_per_beat = (self.transport.playback_rate_hz as f32 * 60.0
+                            / tempo)
+                            * (4.0 / tsig_denom);
+                        let samples_per_bar = samples_per_beat * tsig_num;
+                        let snapped_delta_samples = Self::midi_drag_delta_samples(
+                            self.timing.midi_snap_mode,
+                            delta_samples,
+                            samples_per_beat,
+                            samples_per_bar,
+                        );
+                        let target_indices: Vec<usize> = if state.piano_selected_notes.is_empty() {
+                            vec![note_index]
+                        } else {
+                            state.piano_selected_notes.iter().copied().collect()
+                        };
+                        let mut drum_rows: Vec<u8> = piano
+                            .notes
+                            .iter()
+                            .map(|n| n.pitch)
+                            .collect::<std::collections::HashSet<_>>()
+                            .into_iter()
+                            .collect();
+                        for (pitch, _) in crate::consts::gm_drum_map::GM_DRUM_MAP {
+                            if !drum_rows.contains(pitch) {
+                                drum_rows.push(*pitch);
+                            }
+                        }
+                        for pitch in piano.midnam_note_names.keys() {
+                            if !drum_rows.contains(pitch) {
+                                drum_rows.push(*pitch);
+                            }
+                        }
+                        if !drum_rows.contains(&target_pitch) {
+                            drum_rows.push(target_pitch);
+                        }
+                        drum_rows.sort();
+                        let row_delta = piano
+                            .notes
+                            .get(note_index)
+                            .and_then(|note| {
+                                let start_row = drum_rows.iter().position(|&p| p == note.pitch)?;
+                                let target_row =
+                                    drum_rows.iter().position(|&p| p == target_pitch)?;
+                                Some(target_row as isize - start_row as isize)
+                            })
+                            .unwrap_or(0);
+                        (
+                            track_name,
+                            clip_idx,
+                            snapped_delta_samples,
+                            target_indices,
+                            drum_rows,
+                            row_delta,
+                            copy,
+                        )
+                    };
 
-                let mut state = self.state.write().expect("state lock poisoned");
-                let Some(piano) = state.piano.as_mut() else {
-                    return Task::none();
-                };
+                    let mut state = self.state.write().expect("state lock poisoned");
+                    let Some(piano) = state.piano.as_mut() else {
+                        return Task::none();
+                    };
 
-                let mut note_indices = Vec::new();
-                let mut new_notes = Vec::new();
-                let mut old_notes = Vec::new();
+                    let mut note_indices = Vec::new();
+                    let mut new_notes = Vec::new();
+                    let mut old_notes = Vec::new();
 
-                if copy {
-                    let insert_base = piano.notes.len();
+                    if copy {
+                        let insert_base = piano.notes.len();
+                        for idx in target_indices {
+                            let Some(note) = piano.notes.get(idx) else {
+                                continue;
+                            };
+                            let old_note = piano_note_to_engine(note);
+                            let new_start = if snapped_delta_samples < 0 {
+                                old_note
+                                    .start_sample
+                                    .saturating_sub((-snapped_delta_samples) as usize)
+                            } else {
+                                old_note
+                                    .start_sample
+                                    .saturating_add(snapped_delta_samples as usize)
+                            };
+                            let mut new_note = old_note.clone();
+                            new_note.start_sample = new_start;
+                            if let Some(row_idx) =
+                                drum_rows.iter().position(|&p| p == old_note.pitch)
+                            {
+                                let target_row = (row_idx as isize + row_delta)
+                                    .clamp(0, drum_rows.len().saturating_sub(1) as isize)
+                                    as usize;
+                                new_note.pitch = drum_rows[target_row];
+                            }
+                            new_notes.push(new_note);
+                        }
+
+                        state.piano_selected_notes.clear();
+                        drop(state);
+                        if !new_notes.is_empty() {
+                            let notes = new_notes
+                                .into_iter()
+                                .enumerate()
+                                .map(|(offset, note)| (insert_base + offset, note))
+                                .collect();
+                            return self.send(Action::InsertMidiNotes {
+                                track_name,
+                                clip_index: clip_idx,
+                                notes,
+                            });
+                        }
+                        return Task::none();
+                    }
+
                     for idx in target_indices {
                         let Some(note) = piano.notes.get(idx) else {
                             continue;
@@ -1580,6 +1768,15 @@ impl Maolan {
                                 .start_sample
                                 .saturating_add(snapped_delta_samples as usize)
                         };
+                        if let Some(note) = piano.notes.get_mut(idx) {
+                            note.start_sample = new_start;
+                            if let Some(row_idx) = drum_rows.iter().position(|&p| p == note.pitch) {
+                                let target_row = (row_idx as isize + row_delta)
+                                    .clamp(0, drum_rows.len().saturating_sub(1) as isize)
+                                    as usize;
+                                note.pitch = drum_rows[target_row];
+                            }
+                        }
                         let mut new_note = old_note.clone();
                         new_note.start_sample = new_start;
                         if let Some(row_idx) = drum_rows.iter().position(|&p| p == old_note.pitch) {
@@ -1588,73 +1785,25 @@ impl Maolan {
                                 as usize;
                             new_note.pitch = drum_rows[target_row];
                         }
+
+                        note_indices.push(idx);
                         new_notes.push(new_note);
+                        old_notes.push(old_note);
                     }
 
-                    state.piano_selected_notes.clear();
                     drop(state);
-                    if !new_notes.is_empty() {
-                        let notes = new_notes
-                            .into_iter()
-                            .enumerate()
-                            .map(|(offset, note)| (insert_base + offset, note))
-                            .collect();
-                        return self.send(Action::InsertMidiNotes {
+                    if !note_indices.is_empty() {
+                        return self.send(Action::ModifyMidiNotes {
                             track_name,
                             clip_index: clip_idx,
-                            notes,
+                            note_indices,
+                            new_notes,
+                            old_notes,
                         });
                     }
-                    return Task::none();
-                }
-
-                for idx in target_indices {
-                    let Some(note) = piano.notes.get(idx) else {
-                        continue;
-                    };
-                    let old_note = piano_note_to_engine(note);
-                    let new_start = if snapped_delta_samples < 0 {
-                        old_note
-                            .start_sample
-                            .saturating_sub((-snapped_delta_samples) as usize)
-                    } else {
-                        old_note
-                            .start_sample
-                            .saturating_add(snapped_delta_samples as usize)
-                    };
-                    if let Some(note) = piano.notes.get_mut(idx) {
-                        note.start_sample = new_start;
-                        if let Some(row_idx) = drum_rows.iter().position(|&p| p == note.pitch) {
-                            let target_row = (row_idx as isize + row_delta)
-                                .clamp(0, drum_rows.len().saturating_sub(1) as isize)
-                                as usize;
-                            note.pitch = drum_rows[target_row];
-                        }
-                    }
-                    let mut new_note = old_note.clone();
-                    new_note.start_sample = new_start;
-                    if let Some(row_idx) = drum_rows.iter().position(|&p| p == old_note.pitch) {
-                        let target_row = (row_idx as isize + row_delta)
-                            .clamp(0, drum_rows.len().saturating_sub(1) as isize)
-                            as usize;
-                        new_note.pitch = drum_rows[target_row];
-                    }
-
-                    note_indices.push(idx);
-                    new_notes.push(new_note);
-                    old_notes.push(old_note);
-                }
-
-                drop(state);
-                if !note_indices.is_empty() {
-                    return self.send(Action::ModifyMidiNotes {
-                        track_name,
-                        clip_index: clip_idx,
-                        note_indices,
-                        new_notes,
-                        old_notes,
-                    });
-                }
+                    Task::none()
+                })();
+                return Task::batch(vec![stop_audition, edit_task]);
             }
             Message::DrumSelectRectStart { position } => {
                 let mut state = self.state.write().expect("state lock poisoned");
