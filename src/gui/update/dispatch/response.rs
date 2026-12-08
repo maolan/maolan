@@ -581,7 +581,7 @@ impl Maolan {
                                 .remove(&key)
                                 .or_else(|| self.pending.undo_source_lengths_cache.remove(&key))
                                 .unwrap_or(0);
-                            let mut wav_path_for_rebuild: Option<std::path::PathBuf> = None;
+                            let mut source_path_for_rebuild: Option<std::path::PathBuf> = None;
                             let mut peaks_path_for_load: Option<std::path::PathBuf> = None;
                             let precomputed_peaks = self
                                 .pending
@@ -611,26 +611,24 @@ impl Maolan {
                                     peaks_path_for_load =
                                         self.pending.pending_peak_file_loads.remove(&key);
                                 }
-                                if name.to_ascii_lowercase().ends_with(".wav") {
-                                    let wav_path = if std::path::Path::new(name).is_absolute() {
-                                        Some(std::path::PathBuf::from(name))
-                                    } else {
-                                        self.session_dir
-                                            .as_ref()
-                                            .map(|session_root| session_root.join(name))
-                                    };
-                                    if let Some(wav_path) = wav_path {
-                                        if wav_path.exists()
-                                            && let Ok(total_samples) =
-                                                Self::audio_clip_source_length(&wav_path)
-                                        {
-                                            max_length_samples =
-                                                total_samples.saturating_sub(*offset).max(1);
-                                            source_length_samples = total_samples;
-                                        }
-                                        wav_path_for_rebuild = Some(wav_path);
-                                    }
+                                let source_path = if std::path::Path::new(name).is_absolute() {
+                                    Some(std::path::PathBuf::from(name))
+                                } else {
+                                    self.session_dir
+                                        .as_ref()
+                                        .map(|session_root| session_root.join(name))
+                                };
+                                if name.to_ascii_lowercase().ends_with(".wav")
+                                    && let Some(wav_path) = source_path.as_ref()
+                                    && wav_path.exists()
+                                    && let Ok(total_samples) =
+                                        Self::audio_clip_source_length(wav_path)
+                                {
+                                    max_length_samples =
+                                        total_samples.saturating_sub(*offset).max(1);
+                                    source_length_samples = total_samples;
                                 }
+                                source_path_for_rebuild = source_path;
                             }
                             let mut state = self.state.write().expect("state lock poisoned");
                             state.unused_audio_clips.retain(|clip| clip.id != *clip_id);
@@ -756,9 +754,14 @@ impl Maolan {
                                     self.update_children(&message);
                                     return task;
                                 }
-                                if let Some(wav_path) = wav_path_for_rebuild
+                                if let Some(source_path) = source_path_for_rebuild
                                     && let Some(task) = self.pending.schedule_audio_peak_rebuild(
-                                        track_name, name, *start, *length, *offset, wav_path,
+                                        track_name,
+                                        name,
+                                        *start,
+                                        *length,
+                                        *offset,
+                                        source_path,
                                     )
                                 {
                                     self.update_children(&message);

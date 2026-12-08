@@ -1885,7 +1885,6 @@ impl Maolan {
                             .map(|c| c.peaks.clone())
                             .unwrap_or_default();
                         if peaks.is_empty()
-                            && clip_name.to_ascii_lowercase().ends_with(".wav")
                             && source_path.exists()
                             && let Ok(computed) = Self::compute_audio_clip_peaks(&source_path)
                         {
@@ -5137,6 +5136,38 @@ mod tests {
             serde_json::from_reader(File::open(&peaks_path).expect("open regenerated peaks"))
                 .expect("parse regenerated peaks");
         assert_eq!(saved["peaks"][0].as_array().map(Vec::len), Some(2048));
+        assert!(Maolan::peak_cache_metadata_path(&peaks_path).is_file());
+
+        fs::remove_dir_all(&session_root).expect("cleanup temp session");
+    }
+
+    #[test]
+    fn save_regenerates_missing_peak_file_for_compressed_clip() {
+        let session_root = peak_test_root("peak_missing_mp3");
+        let app = app_with_peak_clip(&session_root, Arc::new(Vec::new()));
+        let source_path = session_root.join("audio/clip.mp3");
+        maolan_engine::audio_codec::encode_audio_to_file(
+            &source_path,
+            &[0.1; 2048],
+            1,
+            48_000,
+            maolan_engine::audio_codec::AudioEncodeFormat::Mp3,
+            maolan_engine::audio_codec::AudioDither::None,
+        )
+        .expect("write test MP3");
+        app.state.write().expect("state lock poisoned").tracks[0]
+            .audio
+            .clips[0]
+            .name = "audio/clip.mp3".to_string();
+
+        save_peak_test_session(&app, &session_root);
+
+        let rel = Maolan::build_peak_file_rel("Track", 0, "audio/clip.mp3");
+        let peaks_path = session_root.join(&rel);
+        let saved: Value =
+            serde_json::from_reader(File::open(&peaks_path).expect("open regenerated peaks"))
+                .expect("parse regenerated peaks");
+        assert!(!saved["peaks"][0].as_array().expect("peak bins").is_empty());
         assert!(Maolan::peak_cache_metadata_path(&peaks_path).is_file());
 
         fs::remove_dir_all(&session_root).expect("cleanup temp session");

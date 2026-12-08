@@ -164,6 +164,18 @@ impl Maolan {
                     track_name: track_name.clone(),
                     instance_id: *instance_id,
                 })];
+                let piano_is_open = {
+                    let state = self.state.read().expect("state lock poisoned");
+                    state
+                        .piano
+                        .as_ref()
+                        .is_some_and(|piano| piano.track_idx == *track_name)
+                };
+                if piano_is_open {
+                    tasks.push(self.send(Action::TrackGetClapNoteNames {
+                        track_name: track_name.clone(),
+                    }));
+                }
                 if let Some(task) = self.maybe_refresh_plugin_graph_for_track(track_name) {
                     tasks.push(task);
                 }
@@ -873,10 +885,9 @@ impl Maolan {
                 if let Some(piano) = &mut state.piano
                     && piano.track_idx == *track_name
                 {
-                    for (note, name) in note_names.iter() {
-                        piano.midnam_note_names.insert(*note, name.clone());
-                    }
+                    piano.midnam_note_names = note_names.clone();
                 }
+                drop(state);
                 self.workspace.set_midi_edit_midnam_note_names(note_names);
             }
             QueryReply::TrackPluginGraph {
