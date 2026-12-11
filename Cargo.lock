@@ -4165,9 +4165,9 @@ dependencies = [
 
 [[package]]
 name = "gimli"
-version = "0.34.0"
+version = "0.34.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
+checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
 
 [[package]]
 name = "gl_generator"
@@ -6084,9 +6084,9 @@ dependencies = [
 
 [[package]]
 name = "maolan-vocal"
-version = "0.0.4"
+version = "0.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb6404361260af8f97f59cc74990da2bb7cb628a38db0d523e65adbf2c4a55ef"
+checksum = "188fd068735adda3af90d8784f203512b87614a9f371e95bbbc4aa75671dcb8c"
 dependencies = [
  "anyhow",
  "burn",
