@@ -2274,6 +2274,22 @@ pub(super) fn clip_context_menu_overlay(
                     }),
                 ),
                 crate::menu::menu_item_maybe(
+                    "Male to female",
+                    (!transport_active && !is_group).then_some(Message::ClipConvertVocal {
+                        track_idx: track_idx.clone(),
+                        clip_idx,
+                        direction: crate::message::VocalConversionDirection::MaleToFemale,
+                    }),
+                ),
+                crate::menu::menu_item_maybe(
+                    "Female to male",
+                    (!transport_active && !is_group).then_some(Message::ClipConvertVocal {
+                        track_idx: track_idx.clone(),
+                        clip_idx,
+                        direction: crate::message::VocalConversionDirection::FemaleToMale,
+                    }),
+                ),
+                crate::menu::menu_item_maybe(
                     "Export Pitch MIDI",
                     (!clip_ref.pitch_correction_points.is_empty()).then_some(
                         Message::ClipExportPitchCorrectionMidi {
