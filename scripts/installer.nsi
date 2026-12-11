@@ -113,6 +113,7 @@ Section "Uninstall"
     Delete "$INSTDIR\maolan.exe"
     Delete "$INSTDIR\maolan-cli.exe"
     Delete "$INSTDIR\maolan-plugin-host.exe"
+    Delete "$INSTDIR\maolan-vocal.exe"
     Delete "$INSTDIR\Uninstall.exe"
 
     Delete "$SMPROGRAMS\Maolan\Maolan.lnk"

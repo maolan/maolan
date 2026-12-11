@@ -4,6 +4,9 @@ impl Maolan {
     pub(super) fn handle_dialog_message(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::EscapePressed => {
+                if self.generate.clip_vocal_in_progress {
+                    return self.handle_vocal_message(Message::ClipVocalConversionCancel);
+                }
                 if self.track_rename.is_open() {
                     self.track_rename.close();
                 } else if self.track_template_save.is_open() {
@@ -48,6 +51,9 @@ impl Maolan {
                 }
             }
             Message::Cancel => {
+                if self.generate.clip_vocal_in_progress {
+                    return self.handle_vocal_message(Message::ClipVocalConversionCancel);
+                }
                 if self.transfer.export_in_progress {
                     self.transfer
                         .export_cancel

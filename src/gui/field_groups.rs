@@ -290,6 +290,13 @@ pub struct GenerateState {
     pub clip_pitch_correction_clip_name: String,
     pub clip_pitch_correction_operation: Option<String>,
     pub resynth_render_in_progress: bool,
+    pub clip_vocal_in_progress: bool,
+    pub clip_vocal_progress: f32,
+    pub clip_vocal_clip_name: String,
+    pub clip_vocal_operation: Option<String>,
+    pub clip_vocal_abort_handle: Option<tokio::task::AbortHandle>,
+    #[cfg(unix)]
+    pub clip_vocal_process_id: Option<u32>,
 }
 
 impl Default for GenerateState {
@@ -334,6 +341,13 @@ impl Default for GenerateState {
             clip_pitch_correction_clip_name: String::new(),
             clip_pitch_correction_operation: None,
             resynth_render_in_progress: false,
+            clip_vocal_in_progress: false,
+            clip_vocal_progress: 0.0,
+            clip_vocal_clip_name: String::new(),
+            clip_vocal_operation: None,
+            clip_vocal_abort_handle: None,
+            #[cfg(unix)]
+            clip_vocal_process_id: None,
         }
     }
 }

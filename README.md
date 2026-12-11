@@ -45,6 +45,8 @@ The package produces the following binaries:
 - `maolan-osc` — small OSC transport helper.
 - `maolan-plugin-host` — out-of-process plugin host, launched automatically by
   the DAW (not meant to be run directly).
+- `maolan-vocal` — out-of-process RVC clip-conversion worker, launched
+  automatically by the DAW (not meant to be run directly).
 
 ### Debug logging
 

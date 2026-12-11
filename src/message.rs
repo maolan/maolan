@@ -54,6 +54,35 @@ pub enum Show {
     BranchTrackList(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VocalConversionDirection {
+    MaleToFemale,
+    FemaleToMale,
+}
+
+impl VocalConversionDirection {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MaleToFemale => "male to female",
+            Self::FemaleToMale => "female to male",
+        }
+    }
+
+    pub fn pitch_shift_semitones(self) -> i32 {
+        match self {
+            Self::MaleToFemale => 12,
+            Self::FemaleToMale => -12,
+        }
+    }
+
+    pub fn output_suffix(self) -> &'static str {
+        match self {
+            Self::MaleToFemale => "male-to-female",
+            Self::FemaleToMale => "female-to-male",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BurnBackendOption {
@@ -2010,6 +2039,25 @@ pub enum Message {
         track_idx: String,
         clip_idx: usize,
         kind: Kind,
+    },
+    ClipConvertVocal {
+        track_idx: String,
+        clip_idx: usize,
+        direction: VocalConversionDirection,
+    },
+    ClipVocalConversionCancel,
+    ClipVocalConversionProgress {
+        clip_name: String,
+        progress: f32,
+        operation: Option<String>,
+    },
+    ClipVocalConversionFinished {
+        track_idx: String,
+        clip_index: usize,
+        clip_name: String,
+        clip_start: usize,
+        direction: VocalConversionDirection,
+        result: Result<(String, usize), String>,
     },
     ClipAssignToSessionSlot {
         track_idx: String,

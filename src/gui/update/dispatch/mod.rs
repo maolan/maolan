@@ -35,6 +35,7 @@ mod track_selection;
 mod tracks;
 mod transport;
 mod ui;
+mod vocal;
 
 const CLIP_EDGE_SNAP_THRESHOLD_PX: f32 = 12.0;
 const TRACK_SETUP_MIN_TRACKS_WIDTH: f32 = 338.6557;
@@ -1183,6 +1184,8 @@ impl Maolan {
                     | Message::AudioEditorBufferLoaded { .. }
                     | Message::MidiClipPreviewLoaded { .. }
                     | Message::ClipPitchCorrectionResynthFinished { .. }
+                    | Message::ClipVocalConversionProgress { .. }
+                    | Message::ClipVocalConversionFinished { .. }
                     | Message::ClipStretchFinished { .. }
                     | Message::ClipOpenPitchCorrectionFinished { .. }
                     | Message::GenerateAudioProgress { .. }
@@ -1669,6 +1672,12 @@ impl Maolan {
             | Message::PaneClipDragStart { .. }
             | Message::PaneClipDropped { .. }
             | Message::HandlePaneClipDropZones(_) => return self.handle_clips_message(message),
+            Message::ClipConvertVocal { .. }
+            | Message::ClipVocalConversionCancel
+            | Message::ClipVocalConversionProgress { .. }
+            | Message::ClipVocalConversionFinished { .. } => {
+                return self.handle_vocal_message(message);
+            }
             Message::DeselectAll | Message::DeselectClips => {
                 return self.handle_selection_message(message);
             }

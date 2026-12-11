@@ -152,7 +152,7 @@ else
 fi
 
 # Verify binaries exist
-for bin in maolan maolan-cli maolan-osc maolan-plugin-host; do
+for bin in maolan maolan-cli maolan-osc maolan-plugin-host maolan-vocal; do
     if [[ ! -f "$BIN_DIR/$bin" ]]; then
         echo "Error: Binary '$BIN_DIR/$bin' not found after build" >&2
         exit 1
@@ -174,11 +174,12 @@ APP_DIR="$STAGING_DIR/$APP_NAME"
 mkdir -p "$APP_DIR/Contents/MacOS"
 mkdir -p "$APP_DIR/Contents/Resources"
 
-# Binaries (the DAW locates maolan-plugin-host next to its own executable)
+# Binaries (the DAW locates plugin and vocal workers next to its own executable)
 cp "$BIN_DIR/maolan"     "$APP_DIR/Contents/MacOS/"
 cp "$BIN_DIR/maolan-cli" "$APP_DIR/Contents/MacOS/"
 cp "$BIN_DIR/maolan-osc" "$APP_DIR/Contents/MacOS/"
 cp "$BIN_DIR/maolan-plugin-host" "$APP_DIR/Contents/MacOS/"
+cp "$BIN_DIR/maolan-vocal"      "$APP_DIR/Contents/MacOS/"
 chmod 755 "$APP_DIR/Contents/MacOS/"*
 
 # Info.plist
@@ -236,7 +237,7 @@ else
 fi
 
 # Strip local symbols from the binaries before signing
-for bin in maolan maolan-cli maolan-osc maolan-plugin-host; do
+for bin in maolan maolan-cli maolan-osc maolan-plugin-host maolan-vocal; do
     strip "$APP_DIR/Contents/MacOS/$bin"
 done
 
@@ -249,7 +250,7 @@ cp "$SOURCE_DIR/LICENSE"   "$APP_DIR/Contents/Resources/"
 # ---------------------------------------------------------------------------
 echo ""
 echo "[5/6] Signing $APP_NAME..."
-for bin in maolan maolan-cli maolan-osc maolan-plugin-host; do
+for bin in maolan maolan-cli maolan-osc maolan-plugin-host maolan-vocal; do
     codesign --force --sign "$CODESIGN_IDENTITY" "$APP_DIR/Contents/MacOS/$bin"
 done
 codesign --force --sign "$CODESIGN_IDENTITY" "$APP_DIR"

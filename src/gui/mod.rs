@@ -325,7 +325,7 @@ struct BurnGenerateRequest {
 }
 
 #[cfg(unix)]
-struct BurnGenerateProcessHandle {
+struct BurnProcessHandle {
     socket: std::os::unix::net::UnixStream,
     stderr_log: Arc<Mutex<Vec<String>>>,
     exit_status: Arc<Mutex<Option<std::process::ExitStatus>>>,
@@ -1071,6 +1071,27 @@ impl Maolan {
     }
 
     #[cfg(unix)]
+    fn resolve_maolan_vocal_binary_path(current_exe: Option<&Path>) -> Option<PathBuf> {
+        let mut candidates = Vec::new();
+        if let Some(current_exe) = current_exe
+            && let Some(parent) = current_exe.parent()
+        {
+            candidates.push(parent.join("maolan-vocal"));
+        }
+        candidates.into_iter().find(|path| path.exists())
+    }
+
+    #[cfg(unix)]
+    fn maolan_vocal_command() -> Command {
+        if let Some(path) =
+            Self::resolve_maolan_vocal_binary_path(std::env::current_exe().ok().as_deref())
+        {
+            return Command::new(path);
+        }
+        Command::new("maolan-vocal")
+    }
+
+    #[cfg(unix)]
     fn write_ipc_message<T: Serialize>(
         writer: &mut impl std::io::Write,
         value: &T,
@@ -1108,7 +1129,22 @@ impl Maolan {
     #[cfg(unix)]
     fn spawn_generate_process<T: serde::Serialize>(
         request: &T,
-    ) -> Result<(u32, BurnGenerateProcessHandle), String> {
+    ) -> Result<(u32, BurnProcessHandle), String> {
+        Self::spawn_burn_process(Self::maolan_burn_command(), request)
+    }
+
+    #[cfg(unix)]
+    fn spawn_vocal_process<T: serde::Serialize>(
+        request: &T,
+    ) -> Result<(u32, BurnProcessHandle), String> {
+        Self::spawn_burn_process(Self::maolan_vocal_command(), request)
+    }
+
+    #[cfg(unix)]
+    fn spawn_burn_process<T: serde::Serialize>(
+        mut command: Command,
+        request: &T,
+    ) -> Result<(u32, BurnProcessHandle), String> {
         use std::io::{BufRead, BufReader};
         use std::os::fd::OwnedFd;
         use std::os::unix::net::UnixStream;
@@ -1120,14 +1156,14 @@ impl Maolan {
         let child_read = child
             .try_clone()
             .map_err(|e| format!("Failed to clone child socket: {e}"))?;
-        let mut command = Self::maolan_burn_command();
+        let worker_name = command.get_program().to_string_lossy().into_owned();
         command.env(MAOLAN_BURN_SOCKETPAIR_ENV, "1");
         let mut process = command
             .stdin(Stdio::from(OwnedFd::from(child_read)))
             .stdout(Stdio::from(OwnedFd::from(child)))
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Failed to launch generate: {e}"))?;
+            .map_err(|e| format!("Failed to launch {worker_name}: {e}"))?;
         let pid = process.id();
 
         let stderr_log = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -1165,7 +1201,7 @@ impl Maolan {
 
         Ok((
             pid,
-            BurnGenerateProcessHandle {
+            BurnProcessHandle {
                 socket: parent,
                 stderr_log,
                 exit_status,
@@ -1175,7 +1211,7 @@ impl Maolan {
 
     #[cfg(unix)]
     fn communicate_with_generate_process<F>(
-        mut process: BurnGenerateProcessHandle,
+        mut process: BurnProcessHandle,
         mut progress_callback: F,
     ) -> Result<(), String>
     where
@@ -1253,6 +1289,81 @@ impl Maolan {
         F: FnMut(&str, f32, &str),
     {
         Err("Generated audio via generate is only available on Unix platforms".to_string())
+    }
+
+    #[cfg(unix)]
+    fn communicate_with_vocal_process<F>(
+        mut process: BurnProcessHandle,
+        mut progress_callback: F,
+    ) -> Result<maolan_vocal::ipc::VocalResponse, String>
+    where
+        F: FnMut(&str, f32, &str),
+    {
+        use maolan_vocal::ipc::{VocalError, VocalProgress, VocalResponse};
+
+        let response: VocalResponse;
+        loop {
+            let payload = match Self::read_ipc_payload(&mut process.socket) {
+                Ok(payload) => payload,
+                Err(err) => {
+                    let stderr_tail = process
+                        .stderr_log
+                        .lock()
+                        .ok()
+                        .map(|log| log.join("\n"))
+                        .unwrap_or_default();
+                    let exit_status = process
+                        .exit_status
+                        .lock()
+                        .ok()
+                        .and_then(|status| *status)
+                        .map(|status| status.to_string())
+                        .unwrap_or_else(|| "unknown".to_string());
+                    let stderr_suffix = if stderr_tail.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!("\nChild stderr:\n{stderr_tail}")
+                    };
+                    return Err(format!(
+                        "{err}\nmaolan-vocal exited before completing IPC (status: {exit_status}){stderr_suffix}"
+                    ));
+                }
+            };
+
+            if let Ok(progress) = serde_json::from_slice::<VocalProgress>(&payload) {
+                progress_callback(&progress.phase, progress.progress, &progress.operation);
+                continue;
+            }
+            if let Ok(error) = serde_json::from_slice::<VocalError>(&payload) {
+                return Err(error.error);
+            }
+            response = match serde_json::from_slice::<VocalResponse>(&payload) {
+                Ok(response) => response,
+                Err(err) => {
+                    return Err(format!("Failed to decode vocal IPC response: {err}"));
+                }
+            };
+            break;
+        }
+
+        drop(process.socket);
+        Ok(response)
+    }
+
+    #[cfg(not(unix))]
+    fn spawn_vocal_process<T: serde::Serialize>(_request: &T) -> Result<(u32, ()), String> {
+        Err("Vocal conversion is only available on Unix platforms".to_string())
+    }
+
+    #[cfg(not(unix))]
+    fn communicate_with_vocal_process<F>(
+        _socket: (),
+        _progress_callback: F,
+    ) -> Result<maolan_vocal::ipc::VocalResponse, String>
+    where
+        F: FnMut(&str, f32, &str),
+    {
+        Err("Vocal conversion is only available on Unix platforms".to_string())
     }
 
     fn plugin_graph_title(state: &StateData) -> String {
@@ -11922,6 +12033,25 @@ mod tests {
         let resolved = Maolan::resolve_maolan_burn_binary_path(Some(&current_exe), &root);
 
         assert_eq!(resolved, Some(bin_dir.join("maolan-generate")));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_maolan_vocal_binary_path_prefers_sibling_binary() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("vocal-path-test-{unique}"));
+        let bin_dir = root.join("target").join("debug");
+        fs::create_dir_all(&bin_dir).expect("bin dir");
+        let current_exe = bin_dir.join("maolan");
+        fs::write(bin_dir.join("maolan-vocal"), []).expect("touch sibling");
+
+        let resolved = Maolan::resolve_maolan_vocal_binary_path(Some(&current_exe));
+
+        assert_eq!(resolved, Some(bin_dir.join("maolan-vocal")));
         let _ = fs::remove_dir_all(root);
     }
 
