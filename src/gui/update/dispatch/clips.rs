@@ -267,7 +267,7 @@ impl Maolan {
                             .add_filter("Ableton Groove", &["agr"])
                             .pick_file()
                             .await?;
-                        let library = crate::clip_groove::global_grooves_dir();
+                        let library = crate::clip::groove::global_grooves_dir();
                         let result = async {
                             tokio::fs::create_dir_all(&library)
                                 .await
@@ -370,7 +370,7 @@ impl Maolan {
                     })
                     .unwrap_or_default();
 
-                let clean_name = crate::clip_rename::clean_clip_name(&current_name);
+                let clean_name = crate::clip::rename::clean_clip_name(&current_name);
 
                 self.clip_rename.open(crate::state::ClipRenameDialog {
                     track_idx: track_idx.clone(),

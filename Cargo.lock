@@ -6099,9 +6099,9 @@ dependencies = [
 
 [[package]]
 name = "maolan-widgets"
-version = "0.1.10"
+version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d90ffbdb197942d4ebb20ca8f5c7fa273c09684e00c582c7f39ea34b096fc369"
+checksum = "a26b4e49ee655f9415d3af7fe4a9bf731602a077d1195e1d42591db415316789"
 dependencies = [
  "bytemuck",
  "iced",
@@ -7363,9 +7363,9 @@ dependencies = [
 
 [[package]]
 name = "oxideav-core"
-version = "0.1.43"
+version = "0.1.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce90bfbe978dfc46d0c98d137b7c4566ac8eaae8c9209585eb53a8aedb0ef53c"
+checksum = "c7b2a6947a75b82bf8acc0e04caf64d3a7d97a77475bc79f7ea58e810e4c10da"
 dependencies = [
  "bytemuck",
  "serde_json",
@@ -7394,9 +7394,9 @@ dependencies = [
 
 [[package]]
 name = "oxideav-mp3"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32cac68f81027f049d176ec97dfe79738c0fe3f4ad89096b6b75abbbca982d98"
+checksum = "e93bf6b1d5f8c16dd6109a10fc4310852374c515886c09cb62869ed92927339f"
 dependencies = [
  "oxideav-core",
 ]
