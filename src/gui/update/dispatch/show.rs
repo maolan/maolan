@@ -63,7 +63,7 @@ impl Maolan {
             ),
             Show::AddTrack => {
                 self.modal = Some(Show::AddTrack);
-                self.add_track = crate::add_track::AddTrackView::default();
+                self.add_track = crate::track::add::AddTrackView::default();
                 self.add_track.set_available_templates(Vec::new());
                 self.add_track.set_available_folder_templates(Vec::new());
                 Task::batch(vec![
@@ -72,13 +72,13 @@ impl Maolan {
                         |(tracks, folders)| Message::TrackTemplatesLoaded(tracks, folders),
                     ),
                     maolan_widgets::iced::widget::operation::focus(
-                        crate::add_track::AddTrackView::name_input_id(),
+                        crate::track::add::AddTrackView::name_input_id(),
                     ),
                 ])
             }
             Show::AddFolder => {
                 self.modal = Some(Show::AddFolder);
-                self.add_track = crate::add_track::AddTrackView::default();
+                self.add_track = crate::track::add::AddTrackView::default();
                 self.add_track
                     .update(&Message::AddTrack(crate::message::AddTrack::IsFolder(true)));
                 self.add_track.set_available_templates(Vec::new());
@@ -89,7 +89,7 @@ impl Maolan {
                         |(tracks, folders)| Message::TrackTemplatesLoaded(tracks, folders),
                     ),
                     maolan_widgets::iced::widget::operation::focus(
-                        crate::add_track::AddTrackView::name_input_id(),
+                        crate::track::add::AddTrackView::name_input_id(),
                     ),
                 ])
             }

@@ -1438,42 +1438,12 @@ impl<'de> serde::Deserialize<'de> for MusicalKey {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct PianoData {
-    pub track_idx: String,
-    pub clip_index: usize,
-    pub clip_start_samples: usize,
-    pub clip_length_samples: usize,
-    pub notes: Vec<PianoNote>,
-    pub controllers: Vec<PianoControllerPoint>,
-    pub sysexes: Vec<PianoSysExPoint>,
-    pub midnam_note_names: HashMap<u8, String>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct PitchCorrectionPoint {
-    pub start_sample: usize,
-    pub length_samples: usize,
-    pub detected_midi_pitch: f32,
-    pub target_midi_pitch: f32,
-    pub clarity: f32,
-}
-
-#[derive(Debug, Clone)]
-pub struct PitchCorrectionData {
-    pub track_idx: String,
-    pub clip_index: usize,
-    pub clip_name: String,
-    pub clip_length_samples: usize,
-    pub frame_likeness: f32,
-    pub raw_points: Vec<PitchCorrectionPoint>,
-    pub points: Vec<PitchCorrectionPoint>,
-}
-
-pub const MIN_PITCH_CORRECTION_FRAME_LIKENESS: f32 = 0.05;
-pub const DEFAULT_PITCH_CORRECTION_FRAME_LIKENESS: f32 = MIN_PITCH_CORRECTION_FRAME_LIKENESS;
-pub const DEFAULT_PITCH_CORRECTION_INERTIA_MS: u16 = 100;
-pub const DEFAULT_PITCH_CORRECTION_FORMANT_COMPENSATION: bool = true;
+pub use maolan_widgets::app::state::{
+    CreatingPianoNote, DEFAULT_PITCH_CORRECTION_FORMANT_COMPENSATION,
+    DEFAULT_PITCH_CORRECTION_FRAME_LIKENESS, DEFAULT_PITCH_CORRECTION_INERTIA_MS, DraggingNotes,
+    DraggingPitchCorrectionPoints, PaintedMidiNoteKey, PianoData, PitchCorrectionData,
+    PitchCorrectionPoint, ResizingNote,
+};
 pub const LOG_HISTORY_LIMIT: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1497,14 +1467,6 @@ impl std::fmt::Display for LogLevel {
 pub struct LogEntry {
     pub level: LogLevel,
     pub message: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct DraggingPitchCorrectionPoints {
-    pub point_indices: Vec<usize>,
-    pub start_point: Point,
-    pub current_point: Point,
-    pub original_points: Vec<PitchCorrectionPoint>,
 }
 
 pub type MidiClipPreviewMap = HashMap<(String, usize), Arc<Vec<PianoNote>>>;
@@ -1745,36 +1707,6 @@ pub struct StateData {
     pub slot_runtimes: SlotRuntimes,
     pub session_view_connections: Option<String>,
     pub editor_connections: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct DraggingNotes {
-    pub note_indices: Vec<usize>,
-    pub start_point: Point,
-    pub current_point: Point,
-    pub original_notes: Vec<PianoNote>,
-}
-
-#[derive(Debug, Clone)]
-pub struct ResizingNote {
-    pub note_index: usize,
-    pub resize_start: bool,
-    pub start_point: Point,
-    pub current_point: Point,
-    pub original_note: PianoNote,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PaintedMidiNoteKey {
-    pub start_sample: usize,
-    pub pitch: u8,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct CreatingPianoNote {
-    pub start_point: Point,
-    pub current_point: Point,
-    pub repeat: bool,
 }
 
 impl StateData {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::message::ModulatorChange;
 
 impl Maolan {
     pub(super) fn handle_modulators_message(&mut self, message: Message) -> Task<Message> {

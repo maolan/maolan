@@ -237,8 +237,8 @@ pub struct Workspace {
     state: State,
     editor: editor::Editor,
     mixer: mixer::Mixer,
-    midi_edit: midi_edit::MIDIEdit,
-    pitch_correction: pitch_correction::PitchCorrection,
+    midi_edit: midi_edit::MIDIEdit<crate::widget::AppStateHandle>,
+    pitch_correction: pitch_correction::PitchCorrection<crate::widget::AppStateHandle>,
     ruler: ruler::Ruler,
     tempo: tempo::Tempo,
     tracks: tracks::Tracks,
@@ -342,8 +342,10 @@ impl Workspace {
             state: state.clone(),
             editor: editor::Editor::new(state.clone()),
             mixer: mixer::Mixer::new(state.clone()),
-            midi_edit: midi_edit::MIDIEdit::new(state.clone()),
-            pitch_correction: pitch_correction::PitchCorrection::new(state.clone()),
+            midi_edit: midi_edit::MIDIEdit::new(crate::widget::AppStateHandle(state.clone())),
+            pitch_correction: pitch_correction::PitchCorrection::new(
+                crate::widget::AppStateHandle(state.clone()),
+            ),
             ruler: ruler::Ruler::new(),
             tempo: tempo::Tempo::new(),
             tracks: tracks::Tracks::new(state.clone()),
@@ -1134,12 +1136,15 @@ impl Workspace {
             None
         };
 
-        let piano_content = self.midi_edit.view(
-            pixels_per_sample,
-            samples_per_bar,
-            playhead_x,
-            step_cursor_x,
-        );
+        let piano_content = self
+            .midi_edit
+            .view(
+                pixels_per_sample,
+                samples_per_bar,
+                playhead_x,
+                step_cursor_x,
+            )
+            .map(Message::from);
 
         container(
             column![
@@ -1296,9 +1301,10 @@ impl Workspace {
             (clip_length_samples.max(1) as f32 * horizontal_pixels_per_sample).max(1.0);
         let playhead_x =
             playhead_samples.map(|sample| (sample as f32 * horizontal_pixels_per_sample).max(0.0));
-        let pitch_correction_content =
-            self.pitch_correction
-                .view(pixels_per_sample, samples_per_bar, playhead_x);
+        let pitch_correction_content = self
+            .pitch_correction
+            .view(pixels_per_sample, samples_per_bar, playhead_x)
+            .map(Message::from);
 
         container(
             column![

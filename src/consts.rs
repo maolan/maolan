@@ -149,10 +149,8 @@ pub mod connections_plugins {
 
 pub mod widget_piano {
     pub use maolan_widgets::midi::{
-        CTRL_SCROLL_ID, H_ZOOM_MAX, H_ZOOM_MIN, KEYBOARD_WIDTH, KEYS_SCROLL_ID, MAIN_SPLIT_SPACING,
-        MAX_RPN_NRPN_POINTS, MIDI_DIN_BYTES_PER_SEC, MIDI_NOTE_COUNT, NOTES_PER_OCTAVE,
-        NOTES_SCROLL_ID, OCTAVES, PITCH_MAX, RIGHT_SCROLL_GUTTER_WIDTH, SYSEX_SCROLL_ID,
-        TOOLS_STRIP_WIDTH, WHITE_KEY_HEIGHT, WHITE_KEYS_PER_OCTAVE,
+        H_ZOOM_MAX, H_ZOOM_MIN, KEYBOARD_WIDTH, MAIN_SPLIT_SPACING, PITCH_MAX,
+        RIGHT_SCROLL_GUTTER_WIDTH, TOOLS_STRIP_WIDTH,
     };
 }
 
@@ -212,8 +210,8 @@ pub mod gui_update_dispatch_transport {
 
 pub mod message_lists {
     use crate::message::{
-        ExportBitDepth, ExportDither, ExportNormalizeMode, ExportRenderMode, PianoNrpnKind,
-        PianoRpnKind, PianoScaleRoot, PianoVelocityKind, SnapMode,
+        ExportBitDepth, ExportDither, ExportNormalizeMode, ExportRenderMode, PianoScaleRoot,
+        SnapMode,
     };
 
     pub const SNAP_MODE_ALL: [SnapMode; 9] = [
@@ -226,15 +224,6 @@ pub mod message_lists {
         SnapMode::Sixteenth,
         SnapMode::ThirtySecond,
         SnapMode::SixtyFourth,
-    ];
-    pub const PIANO_VELOCITY_KIND_ALL: [PianoVelocityKind; 2] = [
-        PianoVelocityKind::NoteVelocity,
-        PianoVelocityKind::ReleaseVelocity,
-    ];
-    pub const PIANO_RPN_KIND_ALL: [PianoRpnKind; 3] = [
-        PianoRpnKind::PitchBendSensitivity,
-        PianoRpnKind::FineTuning,
-        PianoRpnKind::CoarseTuning,
     ];
     pub const PIANO_SCALE_ROOT_ALL: [PianoScaleRoot; 12] = [
         PianoScaleRoot::C,
@@ -249,11 +238,6 @@ pub mod message_lists {
         PianoScaleRoot::A,
         PianoScaleRoot::ASharp,
         PianoScaleRoot::B,
-    ];
-    pub const PIANO_NRPN_KIND_ALL: [PianoNrpnKind; 3] = [
-        PianoNrpnKind::Brightness,
-        PianoNrpnKind::VibratoRate,
-        PianoNrpnKind::VibratoDepth,
     ];
     pub const EXPORT_NORMALIZE_MODE_ALL: [ExportNormalizeMode; 2] =
         [ExportNormalizeMode::Peak, ExportNormalizeMode::Loudness];

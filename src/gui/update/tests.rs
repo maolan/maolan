@@ -1,0 +1,659 @@
+use super::Maolan;
+use crate::message::PianoScale;
+use crate::state::{AudioClip, PitchCorrectionData, PitchCorrectionPoint, Track};
+use maolan_engine::kind::Kind;
+use maolan_engine::message::Action;
+
+#[test]
+fn clip_plugin_graph_json_or_default_uses_track_io_counts() {
+    let graph = Maolan::clip_plugin_graph_json_or_default(None, 1, 1);
+    let connections = graph["connections"].as_array().expect("connections array");
+
+    assert_eq!(connections.len(), 1);
+    assert_eq!(connections[0]["from_node"], serde_json::json!("TrackInput"));
+    assert_eq!(connections[0]["to_node"], serde_json::json!("TrackOutput"));
+    assert_eq!(connections[0]["from_port"].as_u64(), Some(0));
+    assert_eq!(connections[0]["to_port"].as_u64(), Some(0));
+}
+
+#[test]
+fn confirmed_clip_length_change_forks_copied_clip_identity_after_live_resize() {
+    let app = Maolan::default();
+    {
+        let mut state = app.state.write().expect("state lock poisoned");
+        let mut track = Track::new("Synth".to_string(), 1.0, 2, 2, 0, 0);
+        track.audio.clips.push(AudioClip {
+            id: "shared-id".to_string(),
+            name: "audio/Synth.wav".to_string(),
+            start: 0,
+            length: 465_454,
+            ..AudioClip::default()
+        });
+        track.audio.clips.push(AudioClip {
+            id: "shared-id".to_string(),
+            name: "audio/Synth.wav".to_string(),
+            start: 465_454,
+            length: 930_909,
+            ..AudioClip::default()
+        });
+        state.tracks.push(track);
+    }
+
+    let action = app.action_with_confirmed_clip_length_change(Action::SetClipBounds {
+        track_name: "Synth".to_string(),
+        clip_index: 0,
+        kind: Kind::Audio,
+        start: 0,
+        length: 465_454,
+        offset: 0,
+    });
+
+    let Action::ApplyGroupedActions(actions) = action else {
+        panic!("length-changing copied clip should fork identity before bounds update");
+    };
+    assert_eq!(actions.len(), 2);
+    match &actions[0] {
+        Action::SetClipIdentity {
+            track_name,
+            clip_index,
+            kind,
+            new_id,
+            new_name,
+        } => {
+            assert_eq!(track_name, "Synth");
+            assert_eq!(*clip_index, 0);
+            assert_eq!(*kind, Kind::Audio);
+            assert_ne!(new_id, "shared-id");
+            assert_eq!(new_name, "audio/Synth_1.wav");
+        }
+        other => panic!("expected SetClipIdentity, got {other:?}"),
+    }
+    assert!(matches!(actions[1], Action::SetClipBounds { .. }));
+}
+
+#[test]
+fn current_pitch_correction_action_uses_editor_state_immediately() {
+    let app = Maolan::default();
+    {
+        let mut state = app.state.write().expect("state lock poisoned");
+        let mut track = Track::new("track".to_string(), 1.0, 1, 1, 0, 0);
+        track.audio.clips.push(AudioClip {
+            name: "audio/clip.wav".to_string(),
+            start: 12,
+            length: 4800,
+            offset: 24,
+            pitch_correction_source_name: Some("audio/source.wav".to_string()),
+            pitch_correction_source_offset: Some(48),
+            pitch_correction_source_length: Some(4096),
+            pitch_correction_preview_name: Some("audio/preview.wav".to_string()),
+            ..AudioClip::default()
+        });
+        state.tracks.push(track);
+        state.pitch_correction = Some(PitchCorrectionData {
+            track_idx: "track".to_string(),
+            clip_index: 0,
+            clip_name: "audio/clip.wav".to_string(),
+            clip_length_samples: 4800,
+            frame_likeness: 0.75,
+            raw_points: vec![],
+            points: vec![PitchCorrectionPoint {
+                start_sample: 64,
+                length_samples: 128,
+                detected_midi_pitch: 60.25,
+                target_midi_pitch: 61.5,
+                clarity: 0.9,
+            }],
+        });
+        state.pitch_correction_inertia_ms = 333;
+        state.pitch_correction_formant_compensation = false;
+    }
+
+    let action = app
+        .current_pitch_correction_action()
+        .expect("pitch correction action");
+
+    match action {
+        Action::SetClipPitchCorrection {
+            track_name,
+            clip_index,
+            preview_name,
+            source_name,
+            source_offset,
+            source_length,
+            pitch_correction_points,
+            pitch_correction_frame_likeness,
+            pitch_correction_inertia_ms,
+            pitch_correction_formant_compensation,
+        } => {
+            assert_eq!(track_name, "track");
+            assert_eq!(clip_index, 0);
+            assert_eq!(preview_name.as_deref(), Some("audio/preview.wav"));
+            assert_eq!(source_name.as_deref(), Some("audio/source.wav"));
+            assert_eq!(source_offset, Some(48));
+            assert_eq!(source_length, Some(4096));
+            assert_eq!(pitch_correction_points.len(), 1);
+            assert_eq!(pitch_correction_points[0].target_midi_pitch, 61.5);
+            assert_eq!(pitch_correction_frame_likeness, Some(0.75));
+            assert_eq!(pitch_correction_inertia_ms, Some(333));
+            assert_eq!(pitch_correction_formant_compensation, Some(false));
+        }
+        other => panic!("unexpected action: {other:?}"),
+    }
+}
+
+#[test]
+fn normalize_period_frames_power_of_two() {
+    assert_eq!(Maolan::normalize_period_frames(64), 64);
+    assert_eq!(Maolan::normalize_period_frames(512), 512);
+    assert_eq!(Maolan::normalize_period_frames(4096), 4096);
+}
+
+#[test]
+fn normalize_period_frames_non_power_of_two() {
+    assert_eq!(Maolan::normalize_period_frames(100), 128);
+    assert_eq!(Maolan::normalize_period_frames(500), 512);
+    assert_eq!(Maolan::normalize_period_frames(3000), 4096);
+}
+
+#[test]
+fn normalize_period_frames_clamps_to_bounds() {
+    assert_eq!(Maolan::normalize_period_frames(0), 1);
+    assert_eq!(Maolan::normalize_period_frames(5), 8);
+    assert_eq!(Maolan::normalize_period_frames(100000), 65536);
+}
+
+#[test]
+fn quantize_meter_db_clamps_and_steps() {
+    assert_eq!(Maolan::quantize_meter_db(-100.0), -90.0);
+    assert_eq!(Maolan::quantize_meter_db(25.0), 20.0);
+
+    assert_eq!(Maolan::quantize_meter_db(5.3), 5.0);
+    assert_eq!(Maolan::quantize_meter_db(5.7), 6.0);
+}
+
+#[test]
+fn deterministic_note_jitter_is_deterministic() {
+    let j1 = Maolan::deterministic_note_jitter(100, 200, 10);
+    let j2 = Maolan::deterministic_note_jitter(100, 200, 10);
+    assert_eq!(j1, j2);
+}
+
+#[test]
+fn deterministic_note_jitter_respects_amplitude() {
+    let j1 = Maolan::deterministic_note_jitter(100, 200, 10);
+    assert!((-10..=10).contains(&j1));
+}
+
+#[test]
+fn nearest_scale_pitch_major() {
+    assert_eq!(Maolan::nearest_scale_pitch(0, 0, PianoScale::Major), 0);
+    assert_eq!(Maolan::nearest_scale_pitch(1, 0, PianoScale::Major), 0);
+    assert_eq!(Maolan::nearest_scale_pitch(6, 0, PianoScale::Major), 5);
+}
+
+#[test]
+fn nearest_scale_pitch_minor() {
+    assert_eq!(
+        Maolan::nearest_scale_pitch(0, 0, PianoScale::NaturalMinor),
+        0
+    );
+    assert_eq!(
+        Maolan::nearest_scale_pitch(1, 0, PianoScale::NaturalMinor),
+        0
+    );
+    assert_eq!(
+        Maolan::nearest_scale_pitch(4, 0, PianoScale::NaturalMinor),
+        3
+    );
+}
+
+#[test]
+fn nearest_scale_pitch_uses_selected_scale() {
+    assert_eq!(Maolan::nearest_scale_pitch(5, 0, PianoScale::Hirajoshi), 4);
+    assert_eq!(
+        Maolan::nearest_scale_pitch(5, 0, PianoScale::MinorPentatonic),
+        5
+    );
+    assert_eq!(Maolan::nearest_scale_pitch(6, 0, PianoScale::WholeTone), 6);
+}
+
+#[test]
+fn format_sysex_hex_formats_bytes() {
+    assert_eq!(Maolan::format_sysex_hex(&[0xF0, 0x01, 0x02]), "F0 01 02");
+    assert_eq!(Maolan::format_sysex_hex(&[]), "");
+}
+
+#[test]
+fn parse_sysex_hex_parses_valid_hex() {
+    assert_eq!(
+        Maolan::parse_sysex_hex("01 02").unwrap(),
+        vec![0xF0, 0x01, 0x02, 0xF7]
+    );
+    assert_eq!(
+        Maolan::parse_sysex_hex("f0,01,02").unwrap(),
+        vec![0xF0, 0x01, 0x02, 0xF7]
+    );
+}
+
+#[test]
+fn parse_sysex_hex_rejects_invalid() {
+    assert!(Maolan::parse_sysex_hex("GG HH").is_err());
+    assert!(Maolan::parse_sysex_hex("").is_err());
+}
+
+#[test]
+fn timing_at_sample_basic() {
+    let state = crate::state::StateData {
+        tempo: 120.0,
+        time_signature_num: 4,
+        time_signature_denom: 4,
+        hw_sample_rate_hz: 48000,
+        ..Default::default()
+    };
+
+    let (bpm, num, denom) = Maolan::timing_at_sample(&state, 0);
+    assert_eq!(bpm, 120.0);
+    assert_eq!(num, 4);
+    assert_eq!(denom, 4);
+}
+
+#[test]
+fn automation_key_equality() {
+    use crate::message::TrackAutomationTarget;
+
+    let key1 = Maolan::automation_key(&TrackAutomationTarget::Volume);
+    let key2 = Maolan::automation_key(&TrackAutomationTarget::Volume);
+    let key3 = Maolan::automation_key(&TrackAutomationTarget::Balance);
+    let key4 = Maolan::automation_key(&TrackAutomationTarget::MidiCc { channel: 0, cc: 7 });
+
+    assert_eq!(key1, key2);
+    assert_ne!(key1, key3);
+    assert_ne!(key1, key4);
+}
+
+#[test]
+fn key_has_explicit_gesture_lifecycle() {
+    use super::AutomationWriteKey;
+
+    assert!(!Maolan::key_has_explicit_gesture_lifecycle(
+        AutomationWriteKey::Volume
+    ));
+    assert!(Maolan::key_has_explicit_gesture_lifecycle(
+        AutomationWriteKey::Clap {
+            instance_id: 0,
+            param_id: 0
+        }
+    ));
+}
+
+#[test]
+fn complete_pending_save_writes_track_template() {
+    use std::{
+        fs,
+        sync::LazyLock,
+        sync::Mutex,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    static GUARD: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+    let _guard = GUARD.lock().expect("lock guard");
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temp_home = std::env::temp_dir().join(format!("maolan_complete_pending_save_{unique}"));
+    let template_path = temp_home.join(".config/maolan/daw/track_templates/Drums");
+
+    let old_home = std::env::var("HOME").ok();
+    unsafe {
+        std::env::set_var("HOME", &temp_home);
+    }
+
+    let mut app = Maolan::default();
+    {
+        let mut state = app.state.write().expect("state lock poisoned");
+        state.tracks.push(crate::state::Track::new(
+            "Drums".to_string(),
+            0.0,
+            2,
+            2,
+            0,
+            0,
+        ));
+        state
+            .plugin_graphs_by_track
+            .insert("Drums".to_string(), (vec![], vec![]));
+    }
+
+    // Simulate the last pending snapshot having already been removed.
+    app.pending.pending_save_path = Some(template_path.to_string_lossy().to_string());
+    app.pending.pending_save_tracks.clear();
+    app.pending.pending_save_clap_tracks.clear();
+    app.pending.pending_save_clap_clips.clear();
+    app.pending.pending_save_is_template = false;
+
+    let _task = app.complete_pending_save("Drums");
+
+    if let Some(home) = old_home {
+        unsafe {
+            std::env::set_var("HOME", home);
+        }
+    } else {
+        unsafe {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    assert!(
+        template_path.join("track.json").exists(),
+        "track template save should write track.json"
+    );
+    let _ = fs::remove_dir_all(&temp_home);
+}
+
+#[test]
+fn save_folder_track_template_writes_children() {
+    use std::{
+        fs,
+        sync::LazyLock,
+        sync::Mutex,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    static GUARD: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+    let _guard = GUARD.lock().expect("lock guard");
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temp_home = std::env::temp_dir().join(format!("maolan_save_folder_template_{unique}"));
+    let template_path = temp_home.join(".config/maolan/daw/track_templates/Drums");
+
+    let old_home = std::env::var("HOME").ok();
+    unsafe {
+        std::env::set_var("HOME", &temp_home);
+    }
+
+    let app = Maolan::default();
+    {
+        let mut state = app.state.write().expect("state lock poisoned");
+        let mut folder = crate::state::Track::new("Drums".to_string(), 0.0, 2, 2, 0, 0);
+        folder.is_folder = true;
+        state.tracks.push(folder);
+        let mut kick = crate::state::Track::new("Kick".to_string(), 0.0, 1, 1, 0, 0);
+        kick.parent_track = Some("Drums".to_string());
+        state.tracks.push(kick);
+        let mut snare = crate::state::Track::new("Snare".to_string(), 0.0, 1, 1, 0, 0);
+        snare.parent_track = Some("Drums".to_string());
+        state.tracks.push(snare);
+        state
+            .plugin_graphs_by_track
+            .insert("Drums".to_string(), (vec![], vec![]));
+        state
+            .plugin_graphs_by_track
+            .insert("Kick".to_string(), (vec![], vec![]));
+        state
+            .plugin_graphs_by_track
+            .insert("Snare".to_string(), (vec![], vec![]));
+    }
+
+    let _task = app.save_track_as_template("Drums", template_path.to_string_lossy().to_string());
+
+    if let Some(home) = old_home {
+        unsafe {
+            std::env::set_var("HOME", home);
+        }
+    } else {
+        unsafe {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    let track_json_path = template_path.join("track.json");
+    assert!(
+        track_json_path.exists(),
+        "folder template save should write track.json"
+    );
+    let saved: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(
+        fs::File::open(&track_json_path).unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(
+        saved["track"]["is_folder"].as_bool(),
+        Some(true),
+        "root track should be marked as folder"
+    );
+    let children = saved["children"]
+        .as_array()
+        .expect("children array expected");
+    assert_eq!(children.len(), 2);
+    let child_names: std::collections::HashSet<String> = children
+        .iter()
+        .filter_map(|c| c["track"]["name"].as_str().map(String::from))
+        .collect();
+    assert!(child_names.contains("Kick"));
+    assert!(child_names.contains("Snare"));
+    let _ = fs::remove_dir_all(&temp_home);
+}
+
+#[test]
+fn save_nested_folder_track_template_writes_children_recursively() {
+    use std::{
+        fs,
+        sync::LazyLock,
+        sync::Mutex,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    static GUARD: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+    let _guard = GUARD.lock().expect("lock guard");
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temp_home =
+        std::env::temp_dir().join(format!("maolan_save_nested_folder_template_{unique}"));
+    let template_path = temp_home.join(".config/maolan/daw/track_templates/Drums");
+
+    let old_home = std::env::var("HOME").ok();
+    unsafe {
+        std::env::set_var("HOME", &temp_home);
+    }
+
+    let app = Maolan::default();
+    {
+        let mut state = app.state.write().expect("state lock poisoned");
+        let mut drums = crate::state::Track::new("Drums".to_string(), 0.0, 2, 2, 0, 0);
+        drums.is_folder = true;
+        state.tracks.push(drums);
+        let mut perc = crate::state::Track::new("Perc".to_string(), 0.0, 2, 2, 0, 0);
+        perc.is_folder = true;
+        perc.parent_track = Some("Drums".to_string());
+        state.tracks.push(perc);
+        let mut kick = crate::state::Track::new("Kick".to_string(), 0.0, 1, 1, 0, 0);
+        kick.parent_track = Some("Perc".to_string());
+        state.tracks.push(kick);
+        state
+            .plugin_graphs_by_track
+            .insert("Drums".to_string(), (vec![], vec![]));
+        state
+            .plugin_graphs_by_track
+            .insert("Perc".to_string(), (vec![], vec![]));
+        state
+            .plugin_graphs_by_track
+            .insert("Kick".to_string(), (vec![], vec![]));
+    }
+
+    let _task = app.save_track_as_template("Drums", template_path.to_string_lossy().to_string());
+
+    if let Some(home) = old_home {
+        unsafe {
+            std::env::set_var("HOME", home);
+        }
+    } else {
+        unsafe {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    let track_json_path = template_path.join("track.json");
+    assert!(
+        track_json_path.exists(),
+        "nested folder template save should write track.json"
+    );
+    let saved: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(
+        fs::File::open(&track_json_path).unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(
+        saved["track"]["is_folder"].as_bool(),
+        Some(true),
+        "root track should be marked as folder"
+    );
+    let children = saved["children"]
+        .as_array()
+        .expect("children array expected");
+    assert_eq!(children.len(), 1);
+    let perc = &children[0];
+    assert_eq!(
+        perc["track"]["name"].as_str(),
+        Some("Perc"),
+        "nested folder child should be saved"
+    );
+    assert_eq!(
+        perc["track"]["is_folder"].as_bool(),
+        Some(true),
+        "nested folder child should keep is_folder flag"
+    );
+    let nested_children = perc["children"]
+        .as_array()
+        .expect("nested children array expected");
+    assert_eq!(nested_children.len(), 1);
+    assert_eq!(
+        nested_children[0]["track"]["name"].as_str(),
+        Some("Kick"),
+        "deeply nested track should be saved"
+    );
+    let _ = fs::remove_dir_all(&temp_home);
+}
+
+#[test]
+fn complete_pending_save_uses_original_folder_track_name() {
+    use std::{
+        fs,
+        sync::LazyLock,
+        sync::Mutex,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    static GUARD: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+    let _guard = GUARD.lock().expect("lock guard");
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temp_home =
+        std::env::temp_dir().join(format!("maolan_complete_pending_save_folder_{unique}"));
+    let template_path = temp_home.join(".config/maolan/daw/track_templates/Drums");
+
+    let old_home = std::env::var("HOME").ok();
+    unsafe {
+        std::env::set_var("HOME", &temp_home);
+    }
+
+    let mut app = Maolan::default();
+    {
+        let mut state = app.state.write().expect("state lock poisoned");
+        let mut folder = crate::state::Track::new("Drums".to_string(), 0.0, 2, 2, 0, 0);
+        folder.is_folder = true;
+        state.tracks.push(folder);
+        let mut kick = crate::state::Track::new("Kick".to_string(), 0.0, 1, 1, 0, 0);
+        kick.parent_track = Some("Drums".to_string());
+        state.tracks.push(kick);
+        state
+            .plugin_graphs_by_track
+            .insert("Drums".to_string(), (vec![], vec![]));
+        state
+            .plugin_graphs_by_track
+            .insert("Kick".to_string(), (vec![], vec![]));
+    }
+
+    // Simulate the last pending response arriving for a child track.
+    app.pending.pending_save_path = Some(template_path.to_string_lossy().to_string());
+    app.pending.pending_save_track_name = Some("Drums".to_string());
+    app.pending.pending_save_tracks.clear();
+    app.pending.pending_save_clap_tracks.clear();
+    app.pending.pending_save_clap_clips.clear();
+    app.pending.pending_save_is_template = false;
+
+    let _task = app.complete_pending_save("Kick");
+
+    if let Some(home) = old_home {
+        unsafe {
+            std::env::set_var("HOME", home);
+        }
+    } else {
+        unsafe {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    let track_json_path = template_path.join("track.json");
+    assert!(
+        track_json_path.exists(),
+        "folder template save should write track.json"
+    );
+    let saved: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(
+        fs::File::open(&track_json_path).unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(
+        saved["track"]["name"].as_str(),
+        Some("Drums"),
+        "saved template should be the original folder track, not the last child response"
+    );
+    assert_eq!(
+        saved["track"]["is_folder"].as_bool(),
+        Some(true),
+        "saved folder template should keep is_folder flag"
+    );
+    let _ = fs::remove_dir_all(&temp_home);
+}
+
+#[test]
+fn pitch_correction_midi_export_writes_note_events() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("maolan_pitch_export_{unique}.mid"));
+    let points = vec![PitchCorrectionPoint {
+        start_sample: 0,
+        length_samples: 48_000,
+        detected_midi_pitch: 60.2,
+        target_midi_pitch: 64.0,
+        clarity: 0.75,
+    }];
+
+    let written = Maolan::write_pitch_correction_midi_file(&path, 48_000, &points).unwrap();
+    assert_eq!(written, 1);
+
+    let bytes = std::fs::read(&path).unwrap();
+    let smf = midly::Smf::parse(&bytes).unwrap();
+    let midi_events = smf.tracks[0]
+        .iter()
+        .filter_map(|event| match event.kind {
+            midly::TrackEventKind::Midi { message, .. } => Some(message),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(matches!(
+        midi_events.as_slice(),
+        [
+            midly::MidiMessage::NoteOn { key, .. },
+            midly::MidiMessage::NoteOff { key: off_key, .. }
+        ] if key.as_int() == 64 && off_key.as_int() == 64
+    ));
+
+    let _ = std::fs::remove_file(path);
+}
