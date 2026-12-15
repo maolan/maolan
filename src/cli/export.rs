@@ -12,9 +12,46 @@ use std::{
 };
 
 use ebur128::{EbuR128, Mode as LoudnessMode};
+#[cfg(test)]
+use fearless_simd::{Level, dispatch, prelude::*};
+#[cfg(test)]
+use fearless_simd_macros::simd;
+
 pub const STANDARD_EXPORT_SAMPLE_RATES: [u32; 12] = [
     8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 384000,
 ];
+
+#[cfg(test)]
+#[simd]
+fn quantize_samples_kernel<S: Simd>(
+    simd: S,
+    mixed_buffer: &[f32],
+    scale: f32,
+    min: f32,
+    max: f32,
+) -> Vec<i32> {
+    let lower = S::f32s::splat(simd, -1.0);
+    let upper = S::f32s::splat(simd, 1.0);
+    let vmin = S::f32s::splat(simd, min);
+    let vmax = S::f32s::splat(simd, max);
+    let mut quantized = vec![0; mixed_buffer.len()];
+    let mut src_chunks = mixed_buffer.chunks_exact(S::f32s::LEN);
+    let mut dst_chunks = quantized.chunks_exact_mut(S::i32s::LEN);
+    for (src, dst) in src_chunks.by_ref().zip(dst_chunks.by_ref()) {
+        let samples = S::f32s::from_slice(simd, src);
+        let scaled = samples.min(upper).max(lower) * scale;
+        let ints: S::i32s = scaled.round().min(vmax).max(vmin).to_int_precise();
+        ints.store_slice(dst);
+    }
+    for (&sample, quantized) in src_chunks
+        .remainder()
+        .iter()
+        .zip(dst_chunks.into_remainder())
+    {
+        *quantized = (sample.clamp(-1.0, 1.0) * scale).round().clamp(min, max) as i32;
+    }
+    quantized
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportFormat {
@@ -1317,44 +1354,46 @@ mod dither_tests {
             return (samples, bits_per_sample);
         }
 
-        #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-        {
-            use wide::{f32x4, i32x4};
-            let mut quantized = Vec::with_capacity(mixed_buffer.len());
-            let n = mixed_buffer.len() / 4;
-            let vmin_f = f32x4::splat(min);
-            let vmax_f = f32x4::splat(max);
-            let scale_f = f32x4::splat(scale);
-            let vmin_i = i32x4::splat(min as i32);
-            let vmax_i = i32x4::splat(max as i32);
-            for i in 0..n {
-                let chunk = &mixed_buffer[i * 4..(i + 1) * 4];
-                let v: f32x4 = [chunk[0], chunk[1], chunk[2], chunk[3]].into();
-                let clamped = v.clamp(vmin_f, vmax_f);
-                let scaled = clamped * scale_f;
-                let rounded = scaled.round_int();
-                let clamped_i = rounded.max(vmin_i).min(vmax_i);
-                quantized.extend_from_slice(&clamped_i.to_array());
-            }
-            for s in &mixed_buffer[n * 4..] {
-                quantized.push(
-                    (*s).clamp(-1.0, 1.0)
-                        .mul_add(scale, 0.0)
-                        .round()
-                        .clamp(min, max) as i32,
-                );
-            }
-            (quantized, bits_per_sample)
-        }
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
-        {
-            (
-                mixed_buffer
-                    .iter()
-                    .map(|s| (s.clamp(-1.0, 1.0) * scale).round().clamp(min, max) as i32)
-                    .collect(),
-                bits_per_sample,
-            )
+        let level = if cfg!(miri) {
+            Level::fallback()
+        } else {
+            Level::new()
+        };
+        let samples = dispatch!(level, simd => quantize_samples_kernel(
+            simd,
+            mixed_buffer,
+            scale,
+            min,
+            max
+        ));
+        (samples, bits_per_sample)
+    }
+
+    #[test]
+    fn quantization_matches_scalar_reference() {
+        let buffer = [
+            -2.0, -1.0, -0.75, -0.5, -0.25, -0.0001, 0.0, 0.0001, 0.25, 0.5, 0.75, 1.0, 2.0, 0.333,
+            -0.333, 0.125, -0.125,
+        ];
+        for bit_depth in [
+            ExportBitDepth::Int16,
+            ExportBitDepth::Int24,
+            ExportBitDepth::Int32,
+            ExportBitDepth::Float32,
+        ] {
+            let (quantized, _) =
+                quantize_samples_for_bit_depth(&buffer, bit_depth, ExportDither::None);
+            let (scale, min, max) = match bit_depth {
+                ExportBitDepth::Int16 => (i16::MAX as f32, i16::MIN as f32, i16::MAX as f32),
+                ExportBitDepth::Int24 => (8_388_607.0, -8_388_608.0, 8_388_607.0),
+                ExportBitDepth::Int32 => (i32::MAX as f32, i32::MIN as f32, i32::MAX as f32),
+                ExportBitDepth::Float32 => (8_388_607.0, -8_388_608.0, 8_388_607.0),
+            };
+            let expected: Vec<i32> = buffer
+                .iter()
+                .map(|sample| (sample.clamp(-1.0, 1.0) * scale).round().clamp(min, max) as i32)
+                .collect();
+            assert_eq!(quantized, expected, "bit depth: {bit_depth}");
         }
     }
 
