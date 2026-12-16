@@ -50,6 +50,8 @@ uuid = { version = "1.29", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32.0", features = ["signal", "process", "user"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11-dl = "2.21.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
