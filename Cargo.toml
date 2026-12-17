@@ -23,7 +23,7 @@ crossterm = "0.29.0"
 dirs = "7.0.0"
 ebur128 = "0.1"
 hf-hub = { version = "1.0.0", default-features = false, features = ["blocking", "rustls-tls"] }
-maolan-editor = { version = "0.1.8", default-features = false, features = ["embedded"] }
+maolan-editor = { version = "0.1.9", default-features = false, features = ["embedded"] }
 maolan-engine = { version = "0.4.39", features = ["audio", "midi", "plugins", "mixosc"] }
 maolan-generate = "0.0.24"
 maolan-pitch = "0.0.3"
