@@ -17,6 +17,7 @@ fn detector_from_engine(
         maolan_engine::message::PitchCorrectionDetector::Classic => {
             PitchCorrectionDetector::Classic
         }
+        maolan_engine::message::PitchCorrectionDetector::Vespa => PitchCorrectionDetector::Vespa,
     }
 }
 
@@ -28,6 +29,7 @@ fn detector_to_engine(
         PitchCorrectionDetector::Classic => {
             maolan_engine::message::PitchCorrectionDetector::Classic
         }
+        PitchCorrectionDetector::Vespa => maolan_engine::message::PitchCorrectionDetector::Vespa,
     }
 }
 
@@ -136,6 +138,39 @@ impl AppState for AppStateHandle {
 
     fn pitch_correction_snapshot(&self) -> PitchCorrectionSnapshot {
         let state = self.0.read().expect("state lock poisoned");
+        let layers = state
+            .pitch_correction
+            .as_ref()
+            .and_then(|pitch| {
+                state
+                    .tracks
+                    .iter()
+                    .find(|track| track.name == pitch.track_idx)
+                    .and_then(|track| track.audio.clips.get(pitch.clip_index))
+            })
+            .map(|clip| {
+                clip.layers
+                    .iter()
+                    .map(|layer| PitchCorrectionLayer {
+                        id: layer.id.clone(),
+                        name: layer.name.clone(),
+                        color: layer.color,
+                        generated: matches!(
+                            layer.kind,
+                            maolan_engine::message::AudioClipLayerKind::Harmony { .. }
+                        ),
+                        muted: layer.muted,
+                        solo: layer.solo,
+                        source_layer_id: match &layer.kind {
+                            maolan_engine::message::AudioClipLayerKind::Harmony {
+                                source_layer_id,
+                            } => Some(source_layer_id.clone()),
+                            _ => None,
+                        },
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         PitchCorrectionSnapshot {
             zoom_x: state.piano_zoom_x,
             zoom_y: state.piano_zoom_y,
@@ -148,8 +183,12 @@ impl AppState for AppStateHandle {
             frame_likeness: state.pitch_correction_frame_likeness,
             inertia_ms: state.pitch_correction_inertia_ms,
             formant_compensation: state.pitch_correction_formant_compensation,
+            vibrato_depth: state.pitch_correction_vibrato_depth,
             detector: detector_from_engine(state.pitch_correction_detector),
             mode: mode_from_engine(state.pitch_correction_mode),
+            layers,
+            active_layers: state.pitch_correction_active_layers.clone(),
+            primary_layer: state.pitch_correction_primary_layer.clone(),
         }
     }
 }
@@ -206,6 +245,22 @@ impl From<AppMessage> for Message {
             }
             AppMessage::PitchCorrectionSelectRectEnd => Message::PitchCorrectionSelectRectEnd,
             AppMessage::PitchCorrectionClearSelection => Message::PitchCorrectionClearSelection,
+            AppMessage::PitchCorrectionLayerSelected(layer_id) => {
+                Message::PitchCorrectionLayerSelected(layer_id)
+            }
+            AppMessage::PitchCorrectionVibratoDepthChanged(depth) => {
+                Message::PitchCorrectionVibratoDepthChanged(depth)
+            }
+            AppMessage::PitchCorrectionCopyHarmony => Message::PitchCorrectionCopyHarmony,
+            AppMessage::PitchCorrectionDrawNote { position } => {
+                Message::PitchCorrectionDrawNote { position }
+            }
+            AppMessage::PitchCorrectionLayerMuteChanged { layer_id, muted } => {
+                Message::PitchCorrectionLayerMuteChanged { layer_id, muted }
+            }
+            AppMessage::PitchCorrectionLayerSoloChanged { layer_id, solo } => {
+                Message::PitchCorrectionLayerSoloChanged { layer_id, solo }
+            }
             AppMessage::PitchCorrectionFrameLikenessChanged(field0) => {
                 Message::PitchCorrectionFrameLikenessChanged(field0)
             }

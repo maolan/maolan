@@ -435,7 +435,7 @@ impl Maolan {
                                             .iter()
                                             .find(|c| c.id == dragged.clip_id)
                                             .map(|clip| {
-                                                Self::audio_clip_add_action(
+                                                self.audio_clip_add_action(
                                                     &clip_id,
                                                     &target_track_name,
                                                     clip,
@@ -481,13 +481,13 @@ impl Maolan {
                                                 Action::AddGroupedClip {
                                                     track_name: target_track_name.clone(),
                                                     kind: maolan_engine::kind::Kind::Audio,
-                                                    audio_clip: Some(Self::audio_clip_to_data(
-                                                        clip,
+                                                    audio_clip: Some(Box::new(
+                                                        Self::audio_clip_to_data(clip),
                                                     )),
                                                     midi_clip: None,
                                                 }
                                             } else {
-                                                Self::audio_clip_add_action(
+                                                self.audio_clip_add_action(
                                                     &new_id,
                                                     &target_track_name,
                                                     clip,
@@ -1393,7 +1393,7 @@ impl Maolan {
                             .find(|clip| clip.id == completed.clip_id)
                     })
                 {
-                    let mut action = Self::audio_clip_add_action(
+                    let mut action = self.audio_clip_add_action(
                         &completed.clip_id,
                         &completed.track_name,
                         clip,

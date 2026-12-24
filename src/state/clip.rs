@@ -2,11 +2,33 @@ use maolan_editor::app::AudioEditAction;
 use maolan_engine::message::DEFAULT_FADE_SAMPLES;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::Arc;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub type PeakPair = [f32; 2];
 pub type ClipPeaksData = Vec<Vec<PeakPair>>;
 pub type ClipPeaks = Arc<ClipPeaksData>;
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct AudioClipLayer {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub color: Option<u32>,
+    #[serde(default)]
+    pub kind: maolan_engine::message::AudioClipLayerKind,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub solo: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub donor_point_indices: Vec<usize>,
+    pub clip: AudioClip,
+}
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct AudioClip {
@@ -71,6 +93,12 @@ pub struct AudioClip {
     pub plugin_graph_json: Option<Value>,
     #[serde(default)]
     pub grouped_clips: Vec<AudioClip>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<AudioClipLayer>,
+    #[serde(default)]
+    pub content_kind: maolan_engine::message::PitchContentKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_manifest: Option<maolan_engine::message::LayeredClipManifest>,
 }
 
 fn default_fade_enabled() -> bool {
@@ -138,7 +166,131 @@ impl AudioClip {
         for child in &mut self.grouped_clips {
             child.ensure_id();
         }
+        for layer in &mut self.layers {
+            layer.clip.ensure_id();
+        }
     }
+
+    pub fn from_vespa_manifest(
+        manifest: &maolan_vespa::SeparationManifest,
+        output_directory: &Path,
+        name: String,
+        start: usize,
+    ) -> Self {
+        const COLORS: [u32; 5] = [0x7aa2f7, 0xbb9af7, 0x7dcfff, 0x9ece6a, 0xe0af68];
+        let frames = manifest.frames as usize;
+        let mut clip = AudioClip {
+            id: generate_clip_id(),
+            name,
+            start,
+            length: frames,
+            max_length_samples: frames,
+            source_length_samples: frames,
+            pitch_correction_source_offset: Some(manifest.source_offset as usize),
+            content_kind: maolan_engine::message::PitchContentKind::Vocal,
+            layer_manifest: Some(maolan_engine::message::LayeredClipManifest {
+                models: vec![
+                    maolan_engine::message::LayeredModelVersion {
+                        name: "vespa".to_string(),
+                        version: manifest.models.vespa.clone(),
+                    },
+                    maolan_engine::message::LayeredModelVersion {
+                        name: "m0tet".to_string(),
+                        version: manifest.models.m0tet.clone(),
+                    },
+                ],
+                weight_license: manifest.weight_license.clone(),
+                source_offset: manifest.source_offset as usize,
+            }),
+            ..AudioClip::default()
+        };
+        clip.layers = manifest
+            .voices
+            .iter()
+            .map(|voice| {
+                let layer_clip = AudioClip {
+                    pitch_correction_points: vespa_pitch_points(manifest, voice),
+                    pitch_correction_detector:
+                        maolan_engine::message::PitchCorrectionDetector::Vespa,
+                    ..vespa_layer_clip(output_directory.join(&voice.audio_file), start, frames)
+                };
+                AudioClipLayer {
+                    id: format!("voice-{}", voice.slot),
+                    name: format!("Voice {}", voice.slot + 1),
+                    role: None,
+                    color: Some(COLORS[voice.slot as usize % COLORS.len()]),
+                    kind: maolan_engine::message::AudioClipLayerKind::Separated,
+                    muted: false,
+                    solo: false,
+                    donor_point_indices: Vec::new(),
+                    clip: layer_clip,
+                }
+            })
+            .collect();
+        clip.layers.push(AudioClipLayer {
+            id: "residual".to_string(),
+            name: "Residual".to_string(),
+            role: None,
+            color: Some(0x56_57_5f),
+            kind: maolan_engine::message::AudioClipLayerKind::Residual,
+            muted: false,
+            solo: false,
+            donor_point_indices: Vec::new(),
+            clip: vespa_layer_clip(
+                output_directory.join(&manifest.residual_file),
+                start,
+                frames,
+            ),
+        });
+        clip
+    }
+}
+
+fn vespa_layer_clip(path: PathBuf, start: usize, frames: usize) -> AudioClip {
+    AudioClip {
+        id: generate_clip_id(),
+        name: path.display().to_string(),
+        start,
+        length: frames,
+        max_length_samples: frames,
+        source_length_samples: frames,
+        fade_enabled: false,
+        fade_in_samples: 0,
+        fade_out_samples: 0,
+        ..AudioClip::default()
+    }
+}
+
+fn vespa_pitch_points(
+    manifest: &maolan_vespa::SeparationManifest,
+    voice: &maolan_vespa::SeparatedVoice,
+) -> Vec<crate::state::PitchCorrectionPoint> {
+    voice
+        .f0_hz
+        .iter()
+        .zip(&manifest.frame_times_seconds)
+        .enumerate()
+        .filter_map(|(index, (&frequency, &time))| {
+            if frequency <= 0.0 {
+                return None;
+            }
+            let start_sample = (time * f64::from(manifest.source_sample_rate)).round() as usize;
+            let end_sample = manifest
+                .frame_times_seconds
+                .get(index + 1)
+                .map(|next| (*next * f64::from(manifest.source_sample_rate)).round() as usize)
+                .unwrap_or(manifest.frames as usize);
+            let midi_pitch = 69.0 + 12.0 * (frequency / 440.0).log2();
+            Some(crate::state::PitchCorrectionPoint {
+                layer_id: Some(format!("voice-{}", voice.slot)),
+                start_sample,
+                length_samples: end_sample.saturating_sub(start_sample).max(1),
+                detected_midi_pitch: midi_pitch,
+                target_midi_pitch: midi_pitch,
+                clarity: 1.0,
+            })
+        })
+        .collect()
 }
 
 impl MIDIClip {
@@ -250,6 +402,55 @@ mod tests {
 
         assert_eq!(clip.grouped_clips.len(), 1);
         assert_eq!(clip.grouped_clips[0].grouped_clips.len(), 1);
+    }
+
+    #[test]
+    fn vespa_manifest_becomes_vocal_layers() {
+        let manifest = maolan_vespa::SeparationManifest {
+            source_sample_rate: 48_000,
+            source_offset: 0,
+            frames: 48_000,
+            frame_times_seconds: vec![0.0, 0.005],
+            voices: vec![maolan_vespa::SeparatedVoice {
+                slot: 0,
+                audio_file: std::path::PathBuf::from("voice_0.wav"),
+                f0_hz: vec![440.0, 442.0],
+                timbre_embeddings: Vec::new(),
+            }],
+            residual_file: std::path::PathBuf::from("residual.wav"),
+            models: maolan_vespa::ModelVersions {
+                vespa: "0.1".to_string(),
+                m0tet: "0.2".to_string(),
+            },
+            weight_license: "CC BY-NC 4.0".to_string(),
+        };
+        let clip = AudioClip::from_vespa_manifest(
+            &manifest,
+            std::path::Path::new("/tmp/choir"),
+            "choir.wav".to_string(),
+            128,
+        );
+        assert_eq!(
+            clip.content_kind,
+            maolan_engine::message::PitchContentKind::Vocal
+        );
+        assert_eq!(clip.layers.len(), 2);
+        assert_eq!(clip.layers[0].name, "Voice 1");
+        assert_eq!(clip.layers[0].clip.start, 128);
+        assert_eq!(clip.layers[0].clip.pitch_correction_points.len(), 2);
+        assert!(
+            (clip.layers[0].clip.pitch_correction_points[0].detected_midi_pitch - 69.0).abs()
+                < 0.001
+        );
+        assert_eq!(
+            clip.layers[0].clip.pitch_correction_points[1].target_midi_pitch,
+            clip.layers[0].clip.pitch_correction_points[1].detected_midi_pitch
+        );
+        assert_eq!(
+            clip.layers[1].kind,
+            maolan_engine::message::AudioClipLayerKind::Residual
+        );
+        assert_eq!(clip.layer_manifest.unwrap().models.len(), 2);
     }
 
     #[test]

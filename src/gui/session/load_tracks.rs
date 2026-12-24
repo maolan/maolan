@@ -518,7 +518,7 @@ impl Maolan {
                             restore_actions.push(Action::AddGroupedClip {
                                 track_name: name.clone(),
                                 kind: Kind::Audio,
-                                audio_clip: Some(Self::audio_clip_to_data(&grouped_clip)),
+                                audio_clip: Some(Box::new(Self::audio_clip_to_data(&grouped_clip))),
                                 midi_clip: None,
                             });
                             continue;

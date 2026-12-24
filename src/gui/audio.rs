@@ -267,6 +267,7 @@ impl Maolan {
                     .unwrap_or(1)
                     .max(1);
                 Some(PitchCorrectionPoint {
+                    layer_id: None,
                     start_sample: frame.time_samples,
                     length_samples,
                     detected_midi_pitch: clamped,
@@ -372,6 +373,7 @@ impl Maolan {
                         let midi_pitch = 69.0 + 12.0 * (pitch.frequency as f32 / 440.0).log2();
                         if midi_pitch.is_finite() {
                             detected.push(PitchCorrectionPoint {
+                                layer_id: None,
                                 start_sample: cursor,
                                 length_samples: hop_size
                                     .min(mono.len().saturating_sub(cursor))
@@ -393,6 +395,11 @@ impl Maolan {
                     cursor = cursor.saturating_add(hop_size);
                 }
                 detected
+            }
+            maolan_engine::message::PitchCorrectionDetector::Vespa => {
+                return Err(io::Error::other(
+                    "VESPA analysis requires the layered clip separation workflow",
+                ));
             }
         };
         if detected.is_empty() {
@@ -429,11 +436,23 @@ impl Maolan {
             .unwrap_or(1)
             .max(1);
         pitch_correction.frame_likeness = clamped;
-        pitch_correction.points = Self::merge_adjacent_pitch_fragments(
-            pitch_correction.raw_points.clone(),
-            clamped,
-            max_gap_samples,
-        );
+        let mut groups =
+            std::collections::BTreeMap::<Option<String>, Vec<PitchCorrectionPoint>>::new();
+        for point in &pitch_correction.raw_points {
+            groups
+                .entry(point.layer_id.clone())
+                .or_default()
+                .push(point.clone());
+        }
+        pitch_correction.points = groups
+            .into_values()
+            .flat_map(|points| {
+                Self::merge_adjacent_pitch_fragments(points, clamped, max_gap_samples)
+            })
+            .collect();
+        pitch_correction
+            .points
+            .sort_by_key(|point| point.start_sample);
     }
 
     pub(super) fn merge_adjacent_pitch_fragments(

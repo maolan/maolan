@@ -300,6 +300,7 @@ fn vocal_result_actions(
         Action::SetClipPitchCorrection {
             track_name: track_idx.clone(),
             clip_index,
+            layer_id: None,
             preview_name: None,
             source_name: None,
             source_offset: None,
@@ -375,6 +376,7 @@ mod tests {
             Action::SetClipPitchCorrection {
                 track_name,
                 clip_index: 2,
+                layer_id: None,
                 preview_name: None,
                 source_name: None,
                 source_offset: None,

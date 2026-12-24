@@ -12,6 +12,12 @@ impl Maolan {
                 | Message::PitchCorrectionSelectRectDrag { .. }
                 | Message::PitchCorrectionSelectRectEnd
                 | Message::PitchCorrectionClearSelection
+                | Message::PitchCorrectionLayerSelected(..)
+                | Message::PitchCorrectionVibratoDepthChanged(..)
+                | Message::PitchCorrectionCopyHarmony
+                | Message::PitchCorrectionDrawNote { .. }
+                | Message::PitchCorrectionLayerMuteChanged { .. }
+                | Message::PitchCorrectionLayerSoloChanged { .. }
                 | Message::SelectAll
                 | Message::PitchCorrectionFrameLikenessChanged(..)
                 | Message::PitchCorrectionInertiaChanged(..)
@@ -118,6 +124,299 @@ impl Maolan {
                     }
                 }
             }
+            Message::PitchCorrectionLayerSelected(ref layer_id) => {
+                let mut state = self.state.write().expect("state lock poisoned");
+                let all_layers = state
+                    .pitch_correction
+                    .as_ref()
+                    .and_then(|pitch| {
+                        state
+                            .tracks
+                            .iter()
+                            .find(|track| track.name == pitch.track_idx)
+                            .and_then(|track| track.audio.clips.get(pitch.clip_index))
+                    })
+                    .map(|clip| {
+                        clip.layers
+                            .iter()
+                            .map(|layer| layer.id.clone())
+                            .collect::<std::collections::HashSet<_>>()
+                    })
+                    .unwrap_or_default();
+                let mut active = state
+                    .pitch_correction_active_layers
+                    .take()
+                    .unwrap_or(all_layers);
+                if active.contains(layer_id) {
+                    active.remove(layer_id);
+                } else {
+                    active.insert(layer_id.clone());
+                }
+                state.pitch_correction_active_layers = Some(active);
+                state.pitch_correction_primary_layer = Some(layer_id.clone());
+                state.pitch_correction_selected_points.clear();
+                state.pitch_correction_dragging_points = None;
+            }
+            Message::PitchCorrectionCopyHarmony => {
+                let (mut clip, source_index, selected, track_idx, clip_index) = {
+                    let state = self.state.read().expect("state lock poisoned");
+                    let Some(pitch) = state.pitch_correction.as_ref() else {
+                        return Task::none();
+                    };
+                    let Some(clip) = state
+                        .tracks
+                        .iter()
+                        .find(|track| track.name == pitch.track_idx)
+                        .and_then(|track| track.audio.clips.get(pitch.clip_index))
+                        .cloned()
+                    else {
+                        return Task::none();
+                    };
+                    let source_index = state
+                        .pitch_correction_primary_layer
+                        .as_ref()
+                        .and_then(|primary| {
+                            clip.layers.iter().position(|layer| &layer.id == primary)
+                        })
+                        .or_else(|| {
+                            clip.layers.iter().position(|layer| {
+                                matches!(
+                                    layer.kind,
+                                    maolan_engine::message::AudioClipLayerKind::Separated
+                                )
+                            })
+                        });
+                    let Some(source_index) = source_index else {
+                        return Task::none();
+                    };
+                    (
+                        clip,
+                        source_index,
+                        state.pitch_correction_selected_points.clone(),
+                        pitch.track_idx.clone(),
+                        pitch.clip_index,
+                    )
+                };
+                let source = clip.layers[source_index].clone();
+                let source_id = source.id.clone();
+                let selected = selected.into_iter().collect::<Vec<_>>();
+                let harmony_count = clip
+                    .layers
+                    .iter()
+                    .filter(|layer| {
+                        matches!(
+                            &layer.kind,
+                            maolan_engine::message::AudioClipLayerKind::Harmony {
+                                source_layer_id,
+                            } if source_layer_id == &source_id
+                        )
+                    })
+                    .count();
+                let new_id = format!("{source_id}-harmony-{}", harmony_count + 1);
+                let selected_points = selected
+                    .iter()
+                    .filter_map(|index| {
+                        self.state
+                            .read()
+                            .expect("state lock poisoned")
+                            .pitch_correction
+                            .as_ref()
+                            .and_then(|pitch| pitch.points.get(*index))
+                            .cloned()
+                    })
+                    .filter(|point| point.layer_id.as_deref() == Some(source_id.as_str()))
+                    .map(|point| crate::state::PitchCorrectionPoint {
+                        layer_id: Some(new_id.clone()),
+                        ..point
+                    })
+                    .collect::<Vec<_>>();
+                if selected_points.is_empty() {
+                    self.state.write().expect("state lock poisoned").message =
+                        "Select a note to copy for harmony".to_string();
+                    return Task::none();
+                }
+                let harmony = Self::harmony_layer_from_source(
+                    &source,
+                    new_id.clone(),
+                    format!("{} Harmony {}", source.name, harmony_count + 1),
+                    selected_points,
+                    selected,
+                );
+                clip.layers.push(harmony);
+                {
+                    let mut state = self.state.write().expect("state lock poisoned");
+                    if let Some(active) = state.pitch_correction_active_layers.as_mut() {
+                        active.insert(new_id.clone());
+                    }
+                    state.pitch_correction_primary_layer = Some(new_id);
+                    state.message = format!("Created harmony from '{}'", source.name);
+                }
+                return self.replace_layered_clip(track_idx, clip_index, clip);
+            }
+            Message::PitchCorrectionDrawNote { position } => {
+                let (mut clip, source_index, track_idx, clip_index) = {
+                    let state = self.state.read().expect("state lock poisoned");
+                    let Some(pitch) = state.pitch_correction.as_ref() else {
+                        return Task::none();
+                    };
+                    let Some(clip) = state
+                        .tracks
+                        .iter()
+                        .find(|track| track.name == pitch.track_idx)
+                        .and_then(|track| track.audio.clips.get(pitch.clip_index))
+                        .cloned()
+                    else {
+                        return Task::none();
+                    };
+                    if clip.content_kind == maolan_engine::message::PitchContentKind::Vocal {
+                        drop(state);
+                        self.state.write().expect("state lock poisoned").message =
+                            "New vocal notes must be copied from an existing sung note".to_string();
+                        return Task::none();
+                    }
+                    let source_index = state
+                        .pitch_correction_primary_layer
+                        .as_ref()
+                        .and_then(|primary| {
+                            clip.layers.iter().position(|layer| &layer.id == primary)
+                        })
+                        .or_else(|| {
+                            clip.layers.iter().position(|layer| {
+                                matches!(
+                                    layer.kind,
+                                    maolan_engine::message::AudioClipLayerKind::Separated
+                                )
+                            })
+                        });
+                    let Some(source_index) = source_index else {
+                        return Task::none();
+                    };
+                    (
+                        clip,
+                        source_index,
+                        pitch.track_idx.clone(),
+                        pitch.clip_index,
+                    )
+                };
+                let source = clip.layers[source_index].clone();
+                let source_id = source.id.clone();
+                let Some((donor_index, donor)) = source
+                    .clip
+                    .pitch_correction_points
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, point)| point.start_sample)
+                else {
+                    self.state.write().expect("state lock poisoned").message =
+                        "An instrument donor note is required".to_string();
+                    return Task::none();
+                };
+                let row_h = ((14.0 * 7.0 / 12.0)
+                    * self.state.read().expect("state lock poisoned").piano_zoom_y)
+                    .max(1.0);
+                let pps = self.pixels_per_sample()
+                    * self
+                        .state
+                        .read()
+                        .expect("state lock poisoned")
+                        .piano_zoom_x
+                        .max(1.0);
+                let start_sample = ((position.x / pps).max(0.0) as usize)
+                    .min(source.clip.length.saturating_sub(1));
+                let target_pitch = (f32::from(PITCH_MAX) - position.y / row_h)
+                    .clamp(0.0, f32::from(PITCH_MAX) + 0.999);
+                let harmony_count = clip
+                    .layers
+                    .iter()
+                    .filter(|layer| {
+                        matches!(
+                            &layer.kind,
+                            maolan_engine::message::AudioClipLayerKind::Harmony {
+                                source_layer_id,
+                            } if source_layer_id == &source_id
+                        )
+                    })
+                    .count();
+                let new_id = format!("{source_id}-harmony-{}", harmony_count + 1);
+                let point = crate::state::PitchCorrectionPoint {
+                    layer_id: Some(new_id.clone()),
+                    start_sample,
+                    length_samples: donor.length_samples,
+                    detected_midi_pitch: target_pitch,
+                    target_midi_pitch: target_pitch,
+                    clarity: 1.0,
+                };
+                let harmony = Self::harmony_layer_from_source(
+                    &source,
+                    new_id.clone(),
+                    format!("{} Harmony {}", source.name, harmony_count + 1),
+                    vec![point],
+                    vec![donor_index],
+                );
+                clip.layers.push(harmony);
+                {
+                    let mut state = self.state.write().expect("state lock poisoned");
+                    if let Some(active) = state.pitch_correction_active_layers.as_mut() {
+                        active.insert(new_id.clone());
+                    }
+                    state.pitch_correction_primary_layer = Some(new_id);
+                    state.message = format!("Created note from '{}'", source.name);
+                }
+                return self.replace_layered_clip(track_idx, clip_index, clip);
+            }
+            Message::PitchCorrectionLayerMuteChanged { layer_id, muted } => {
+                let (mut clip, track_idx, clip_index) = {
+                    let state = self.state.read().expect("state lock poisoned");
+                    let Some(pitch) = state.pitch_correction.as_ref() else {
+                        return Task::none();
+                    };
+                    let Some(clip) = state
+                        .tracks
+                        .iter()
+                        .find(|track| track.name == pitch.track_idx)
+                        .and_then(|track| track.audio.clips.get(pitch.clip_index))
+                        .cloned()
+                    else {
+                        return Task::none();
+                    };
+                    (clip, pitch.track_idx.clone(), pitch.clip_index)
+                };
+                let Some(layer) = clip.layers.iter_mut().find(|layer| layer.id == layer_id) else {
+                    return Task::none();
+                };
+                layer.muted = muted;
+                return self.replace_layered_clip(track_idx, clip_index, clip);
+            }
+            Message::PitchCorrectionLayerSoloChanged { layer_id, solo } => {
+                let (mut clip, track_idx, clip_index) = {
+                    let state = self.state.read().expect("state lock poisoned");
+                    let Some(pitch) = state.pitch_correction.as_ref() else {
+                        return Task::none();
+                    };
+                    let Some(clip) = state
+                        .tracks
+                        .iter()
+                        .find(|track| track.name == pitch.track_idx)
+                        .and_then(|track| track.audio.clips.get(pitch.clip_index))
+                        .cloned()
+                    else {
+                        return Task::none();
+                    };
+                    (clip, pitch.track_idx.clone(), pitch.clip_index)
+                };
+                let Some(layer) = clip.layers.iter_mut().find(|layer| layer.id == layer_id) else {
+                    return Task::none();
+                };
+                layer.solo = solo;
+                return self.replace_layered_clip(track_idx, clip_index, clip);
+            }
+            Message::PitchCorrectionVibratoDepthChanged(value) => {
+                self.state
+                    .write()
+                    .expect("state lock poisoned")
+                    .pitch_correction_vibrato_depth = value.clamp(0.0, 1.0);
+                return self.sync_pitch_correction_realtime();
+            }
             Message::PitchCorrectionSelectRectStart { position } => {
                 let mut state = self.state.write().expect("state lock poisoned");
                 state.pitch_correction_dragging_points = None;
@@ -144,6 +443,14 @@ impl Maolan {
                         .iter()
                         .enumerate()
                         .filter_map(|(idx, point)| {
+                            if point.layer_id.as_ref().is_some_and(|layer_id| {
+                                state
+                                    .pitch_correction_active_layers
+                                    .as_ref()
+                                    .is_some_and(|active| !active.contains(layer_id))
+                            }) {
+                                return None;
+                            }
                             let x = point.start_sample as f32 * pps;
                             let width = (point.length_samples as f32 * pps).max(6.0);
                             let y = (f32::from(PITCH_MAX)
@@ -221,7 +528,19 @@ impl Maolan {
                         .pitch_correction
                         .as_ref()
                         .map(|pitch_correction| {
-                            (0..pitch_correction.points.len())
+                            pitch_correction
+                                .points
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(index, point)| {
+                                    point.layer_id.as_ref().map_or(Some(index), |layer_id| {
+                                        state
+                                            .pitch_correction_active_layers
+                                            .as_ref()
+                                            .is_none_or(|active| active.contains(layer_id))
+                                            .then_some(index)
+                                    })
+                                })
                                 .collect::<std::collections::HashSet<_>>()
                         })
                         .unwrap_or_default();

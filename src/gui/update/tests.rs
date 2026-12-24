@@ -4,6 +4,49 @@ use crate::state::{AudioClip, PitchCorrectionData, PitchCorrectionPoint, Track};
 use maolan_engine::kind::Kind;
 use maolan_engine::message::Action;
 
+fn app_with_layered_clip() -> Maolan {
+    let app = Maolan::default();
+    let manifest = maolan_vespa::SeparationManifest {
+        source_sample_rate: 48_000,
+        source_offset: 0,
+        frames: 48_000,
+        frame_times_seconds: vec![0.0, 0.005],
+        voices: vec![maolan_vespa::SeparatedVoice {
+            slot: 0,
+            audio_file: std::path::PathBuf::from("voice_0.wav"),
+            f0_hz: vec![440.0, 442.0],
+            timbre_embeddings: Vec::new(),
+        }],
+        residual_file: std::path::PathBuf::from("residual.wav"),
+        models: maolan_vespa::ModelVersions {
+            vespa: "0.1".to_string(),
+            m0tet: "0.2".to_string(),
+        },
+        weight_license: "CC BY-NC 4.0".to_string(),
+    };
+    let clip = AudioClip::from_vespa_manifest(
+        &manifest,
+        std::path::Path::new("/tmp/choir"),
+        "choir.wav".to_string(),
+        0,
+    );
+    let mut state = app.state.write().expect("state lock poisoned");
+    let mut track = Track::new("track".to_string(), 1.0, 1, 1, 0, 0);
+    let mut clip = clip;
+    clip.pitch_correction_frame_likeness = Some(1.0);
+    track.audio.clips.push(clip.clone());
+    state.tracks.push(track);
+    state.pitch_correction = Some(Maolan::layered_pitch_correction_data(
+        &clip,
+        "track".to_string(),
+        0,
+    ));
+    state.pitch_correction_active_layers =
+        Some(clip.layers.iter().map(|layer| layer.id.clone()).collect());
+    drop(state);
+    app
+}
+
 #[test]
 fn clip_plugin_graph_json_or_default_uses_track_io_counts() {
     let graph = Maolan::clip_plugin_graph_json_or_default(None, 1, 1);
@@ -97,6 +140,7 @@ fn current_pitch_correction_action_uses_editor_state_immediately() {
             frame_likeness: 0.75,
             raw_points: vec![],
             points: vec![PitchCorrectionPoint {
+                layer_id: None,
                 start_sample: 64,
                 length_samples: 128,
                 detected_midi_pitch: 60.25,
@@ -114,6 +158,7 @@ fn current_pitch_correction_action_uses_editor_state_immediately() {
 
     match action {
         Action::SetClipPitchCorrection {
+            layer_id: None,
             track_name,
             clip_index,
             preview_name,
@@ -139,6 +184,192 @@ fn current_pitch_correction_action_uses_editor_state_immediately() {
         }
         other => panic!("unexpected action: {other:?}"),
     }
+}
+
+#[test]
+fn current_pitch_correction_action_updates_each_layer_independently() {
+    let app = app_with_layered_clip();
+    app.state
+        .write()
+        .expect("state lock poisoned")
+        .pitch_correction_vibrato_depth = 0.5;
+    let (base_detected, base_target, raw_detected) = {
+        let state = app.state.read().expect("state lock poisoned");
+        let pitch = state.pitch_correction.as_ref().unwrap();
+        (
+            pitch.points[0].detected_midi_pitch,
+            pitch.points[0].target_midi_pitch,
+            pitch.raw_points[1].detected_midi_pitch,
+        )
+    };
+    let action = app
+        .current_pitch_correction_action()
+        .expect("layered pitch correction action");
+    let Action::ApplyGroupedActions(actions) = action else {
+        panic!("expected grouped layer actions");
+    };
+    assert_eq!(actions.len(), 2);
+    match &actions[0] {
+        Action::SetClipPitchCorrection {
+            layer_id,
+            source_name,
+            pitch_correction_points,
+            ..
+        } => {
+            assert_eq!(layer_id.as_deref(), Some("voice-0"));
+            assert_eq!(source_name.as_deref(), Some("/tmp/choir/voice_0.wav"));
+            assert_eq!(pitch_correction_points.len(), 2);
+            let expected = base_target + (raw_detected - base_detected) * 0.5;
+            assert!(
+                (pitch_correction_points[1].target_midi_pitch - expected).abs() < 0.001,
+                "{pitch_correction_points:?}"
+            );
+        }
+        other => panic!("unexpected layer action: {other:?}"),
+    }
+    match &actions[1] {
+        Action::SetClipPitchCorrection {
+            layer_id,
+            pitch_correction_points,
+            ..
+        } => {
+            assert_eq!(layer_id.as_deref(), Some("residual"));
+            assert!(pitch_correction_points.is_empty());
+        }
+        other => panic!("unexpected residual action: {other:?}"),
+    }
+}
+
+#[test]
+fn selecting_a_singer_updates_active_and_primary_layers() {
+    let mut app = app_with_layered_clip();
+    let _ = app.update(crate::message::Message::PitchCorrectionLayerSelected(
+        "voice-0".to_string(),
+    ));
+    let state = app.state.read().expect("state lock poisoned");
+    assert!(
+        !state
+            .pitch_correction_active_layers
+            .as_ref()
+            .unwrap()
+            .contains("voice-0")
+    );
+    assert_eq!(
+        state.pitch_correction_primary_layer.as_deref(),
+        Some("voice-0")
+    );
+}
+
+#[test]
+fn copy_harmony_creates_generated_layer_from_selected_singer() {
+    let mut app = app_with_layered_clip();
+    {
+        let mut state = app.state.write().expect("state lock poisoned");
+        state.pitch_correction_selected_points.insert(0);
+        state.pitch_correction_primary_layer = Some("voice-0".to_string());
+    }
+    let _ = app.update(crate::message::Message::PitchCorrectionCopyHarmony);
+    let state = app.state.read().expect("state lock poisoned");
+    let clip = &state.tracks[0].audio.clips[0];
+    assert_eq!(clip.layers.len(), 3);
+    let harmony = &clip.layers[2];
+    assert_eq!(harmony.name, "Voice 1 Harmony 1");
+    assert_eq!(harmony.donor_point_indices, vec![0]);
+    assert_eq!(harmony.clip.pitch_correction_points.len(), 1);
+    assert_eq!(
+        harmony.clip.pitch_correction_points[0].layer_id.as_deref(),
+        Some("voice-0-harmony-1")
+    );
+    assert_eq!(
+        harmony.kind,
+        maolan_engine::message::AudioClipLayerKind::Harmony {
+            source_layer_id: "voice-0".to_string(),
+        }
+    );
+}
+
+#[test]
+fn instrument_notes_can_be_drawn_but_vocal_notes_require_a_donor() {
+    let mut app = app_with_layered_clip();
+    let position = maolan_widgets::iced::Point::new(480.0, 100.0);
+    let _ = app.update(crate::message::Message::PitchCorrectionDrawNote { position });
+    assert_eq!(
+        app.state.read().expect("state lock poisoned").tracks[0]
+            .audio
+            .clips[0]
+            .layers
+            .len(),
+        2
+    );
+
+    app.state.write().expect("state lock poisoned").tracks[0]
+        .audio
+        .clips[0]
+        .content_kind = maolan_engine::message::PitchContentKind::Instrument;
+    let _ = app.update(crate::message::Message::PitchCorrectionDrawNote { position });
+    let state = app.state.read().expect("state lock poisoned");
+    let clip = &state.tracks[0].audio.clips[0];
+    assert_eq!(clip.layers.len(), 3);
+    assert_eq!(clip.layers[2].donor_point_indices, vec![0]);
+    assert_eq!(clip.layers[2].clip.pitch_correction_points.len(), 1);
+    assert!(
+        clip.layers[2].clip.pitch_correction_points[0]
+            .target_midi_pitch
+            .is_finite()
+    );
+}
+
+#[test]
+fn layer_mute_and_solo_update_clip_state() {
+    let mut app = app_with_layered_clip();
+    let _ = app.update(crate::message::Message::PitchCorrectionLayerMuteChanged {
+        layer_id: "voice-0".to_string(),
+        muted: true,
+    });
+    let _ = app.update(crate::message::Message::PitchCorrectionLayerSoloChanged {
+        layer_id: "residual".to_string(),
+        solo: true,
+    });
+    let state = app.state.read().expect("state lock poisoned");
+    assert!(state.tracks[0].audio.clips[0].layers[0].muted);
+    assert!(state.tracks[0].audio.clips[0].layers[1].solo);
+}
+
+#[test]
+fn layered_clip_bounds_stay_aligned_when_trimmed() {
+    let app = app_with_layered_clip();
+    let mut clip = app.state.read().expect("state lock poisoned").tracks[0]
+        .audio
+        .clips[0]
+        .clone();
+    clip.start = 200;
+    clip.length = 1_000;
+    let data = Maolan::audio_clip_to_data(&clip);
+    assert_eq!(data.layers.len(), 2);
+    for layer in data.layers {
+        assert_eq!(layer.clip.start, 200);
+        assert_eq!(layer.clip.length, 1_000);
+        assert_eq!(layer.clip.offset, 200);
+    }
+}
+
+#[test]
+fn audio_clip_add_action_inherits_track_content_kind() {
+    let app = app_with_layered_clip();
+    app.state.write().expect("state lock poisoned").tracks[0].pitch_content_kind =
+        maolan_engine::message::PitchContentKind::Vocal;
+    let action = app.audio_clip_add_action("new-clip", "track", &AudioClip::default(), 0, 4800);
+    let Action::ApplyGroupedActions(actions) = action else {
+        panic!("expected grouped content-kind and add-clip actions");
+    };
+    assert!(matches!(
+        actions.first(),
+        Some(Action::TrackSetContentKind {
+            content_kind: maolan_engine::message::PitchContentKind::Vocal,
+            ..
+        })
+    ));
+    assert!(matches!(actions.get(1), Some(Action::AddClip { .. })));
 }
 
 #[test]
@@ -628,6 +859,7 @@ fn pitch_correction_midi_export_writes_note_events() {
         .as_nanos();
     let path = std::env::temp_dir().join(format!("maolan_pitch_export_{unique}.mid"));
     let points = vec![PitchCorrectionPoint {
+        layer_id: None,
         start_sample: 0,
         length_samples: 48_000,
         detected_midi_pitch: 60.2,
@@ -635,7 +867,8 @@ fn pitch_correction_midi_export_writes_note_events() {
         clarity: 0.75,
     }];
 
-    let written = Maolan::write_pitch_correction_midi_file(&path, 48_000, &points).unwrap();
+    let written =
+        Maolan::write_pitch_correction_midi_file(&path, 48_000, &points, &[], 1.0).unwrap();
     assert_eq!(written, 1);
 
     let bytes = std::fs::read(&path).unwrap();
@@ -655,5 +888,49 @@ fn pitch_correction_midi_export_writes_note_events() {
         ] if key.as_int() == 64 && off_key.as_int() == 64
     ));
 
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn pitch_correction_midi_export_writes_contour_pitch_bend() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("maolan_pitch_bend_{unique}.mid"));
+    let points = vec![PitchCorrectionPoint {
+        layer_id: None,
+        start_sample: 0,
+        length_samples: 48_000,
+        detected_midi_pitch: 60.2,
+        target_midi_pitch: 64.0,
+        clarity: 1.0,
+    }];
+    let raw_points = vec![
+        PitchCorrectionPoint {
+            start_sample: 0,
+            ..points[0].clone()
+        },
+        PitchCorrectionPoint {
+            start_sample: 48_000,
+            detected_midi_pitch: 60.4,
+            ..points[0].clone()
+        },
+    ];
+
+    Maolan::write_pitch_correction_midi_file(&path, 48_000, &points, &raw_points, 0.5).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let smf = midly::Smf::parse(&bytes).unwrap();
+    let bends = smf.tracks[0]
+        .iter()
+        .filter_map(|event| match event.kind {
+            midly::TrackEventKind::Midi {
+                message: midly::MidiMessage::PitchBend { bend },
+                ..
+            } => Some(bend.as_int()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(bends, vec![0, 410]);
     let _ = std::fs::remove_file(path);
 }

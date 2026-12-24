@@ -650,6 +650,12 @@ impl Maolan {
             | Message::PitchCorrectionSelectRectDrag { .. }
             | Message::PitchCorrectionSelectRectEnd
             | Message::PitchCorrectionClearSelection
+            | Message::PitchCorrectionLayerSelected(..)
+            | Message::PitchCorrectionVibratoDepthChanged(..)
+            | Message::PitchCorrectionCopyHarmony
+            | Message::PitchCorrectionDrawNote { .. }
+            | Message::PitchCorrectionLayerMuteChanged { .. }
+            | Message::PitchCorrectionLayerSoloChanged { .. }
             | Message::SelectAll
             | Message::PitchCorrectionFrameLikenessChanged(_)
             | Message::PitchCorrectionInertiaChanged(_)

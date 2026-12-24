@@ -92,6 +92,7 @@ impl Maolan {
             .raw_points
             .into_iter()
             .map(|point| crate::state::PitchCorrectionPoint {
+                layer_id: None,
                 start_sample: point.start_sample,
                 length_samples: point.length_samples,
                 detected_midi_pitch: point.detected_midi_pitch,

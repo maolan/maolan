@@ -433,11 +433,16 @@ fn push_track_restore_actions(actions: &mut Vec<Action>, track: &Value) -> Resul
                 .get("grouped_clips")
                 .and_then(Value::as_array)
                 .is_some_and(|children| !children.is_empty())
+                || clip
+                    .get("layers")
+                    .and_then(Value::as_array)
+                    .is_some_and(|layers| !layers.is_empty())
+                || clip.get("content_kind").and_then(Value::as_str) == Some("vocal")
             {
                 actions.push(Action::AddGroupedClip {
                     track_name: name.clone(),
                     kind: Kind::Audio,
-                    audio_clip: Some(parse_audio_clip_data(clip)?),
+                    audio_clip: Some(Box::new(parse_audio_clip_data(clip)?)),
                     midi_clip: None,
                 });
             } else {
@@ -821,10 +826,71 @@ fn parse_audio_clip_data(clip: &Value) -> Result<AudioClipData, String> {
             .filter(|value| !value.is_null())
             .cloned(),
         grouped_clips: Vec::new(),
+        layers: Vec::new(),
+        content_kind: match clip.get("content_kind").and_then(Value::as_str) {
+            Some("vocal") => maolan_engine::message::PitchContentKind::Vocal,
+            _ => maolan_engine::message::PitchContentKind::Instrument,
+        },
+        layer_manifest: clip
+            .get("layer_manifest")
+            .and_then(|value| serde_json::from_value(value.clone()).ok()),
     };
     if let Some(children) = clip.get("grouped_clips").and_then(Value::as_array) {
         for child in children {
             data.grouped_clips.push(parse_audio_clip_data(child)?);
+        }
+    }
+    if let Some(layers) = clip.get("layers").and_then(Value::as_array) {
+        for layer in layers {
+            let layer_clip = layer
+                .get("clip")
+                .ok_or_else(|| "layer is missing its audio clip".to_string())?;
+            let data_layer = maolan_engine::message::AudioClipLayerData {
+                id: layer
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                name: layer
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                role: layer
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                color: layer
+                    .get("color")
+                    .and_then(Value::as_u64)
+                    .map(|value| value as u32),
+                kind: match layer.get("kind").and_then(Value::as_str) {
+                    Some("harmony") => maolan_engine::message::AudioClipLayerKind::Harmony {
+                        source_layer_id: layer
+                            .get("source_layer_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                    },
+                    Some("residual") => maolan_engine::message::AudioClipLayerKind::Residual,
+                    _ => maolan_engine::message::AudioClipLayerKind::Separated,
+                },
+                muted: layer.get("muted").and_then(Value::as_bool).unwrap_or(false),
+                solo: layer.get("solo").and_then(Value::as_bool).unwrap_or(false),
+                donor_point_indices: layer
+                    .get("donor_point_indices")
+                    .and_then(Value::as_array)
+                    .map(|indices| {
+                        indices
+                            .iter()
+                            .filter_map(Value::as_u64)
+                            .map(|index| index as usize)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                clip: parse_audio_clip_data(layer_clip)?,
+            };
+            data.layers.push(data_layer);
         }
     }
     Ok(data)
@@ -1078,5 +1144,50 @@ mod fade_tests {
         let data = parse_audio_clip_data(&clip).expect("parse clip data");
         assert_eq!(data.fade_in_samples, 10);
         assert_eq!(data.fade_out_samples, 0);
+    }
+
+    #[test]
+    fn layered_clip_restore_preserves_layers_and_uses_grouped_add() {
+        let layer_clip = serde_json::json!({
+            "name": "choir.wav",
+            "start": 0,
+            "length": 48000,
+            "layers": [{
+                "id": "alto-harmony-1",
+                "name": "Alto Harmony 1",
+                "role": "Alto",
+                "color": 8388608,
+                "kind": "harmony",
+                "source_layer_id": "alto",
+                "muted": false,
+                "solo": true,
+                "clip": {"name": "alto-harmony.wav", "start": 0, "length": 48000}
+            }]
+        });
+        let data = parse_audio_clip_data(&layer_clip).expect("parse layered clip");
+        assert_eq!(data.layers.len(), 1);
+        assert_eq!(data.layers[0].name, "Alto Harmony 1");
+        assert_eq!(data.layers[0].clip.name, "alto-harmony.wav");
+        assert_eq!(
+            data.layers[0].kind,
+            maolan_engine::message::AudioClipLayerKind::Harmony {
+                source_layer_id: "alto".to_string(),
+            }
+        );
+
+        let session = serde_json::json!({
+            "tracks": [{
+                "name": "t1",
+                "audio": {"ins": 1, "outs": 1, "clips": [layer_clip]},
+                "midi": {"ins": 1, "outs": 1, "clips": []}
+            }]
+        });
+        let actions = load_session_restore_actions_from_value(Path::new("/tmp"), &session)
+            .expect("restore layered clip");
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::AddGroupedClip { .. }))
+        );
     }
 }

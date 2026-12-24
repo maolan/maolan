@@ -921,6 +921,19 @@ mod calibrator {
         Ok(periods)
     }
 
+    #[cfg(target_os = "openbsd")]
+    fn supported_periods(_args: &Args) -> Result<Vec<usize>, String> {
+        // sndio negotiates the requested period at open. Candidates that
+        // negotiate a different size are skipped by the measurement path.
+        let mut periods = Vec::new();
+        let mut period = 64_usize;
+        while period <= 8192 {
+            periods.push(period);
+            period *= 2;
+        }
+        Ok(periods)
+    }
+
     #[cfg(target_os = "linux")]
     fn supported_periods(args: &Args) -> Result<Vec<usize>, String> {
         use maolan_engine::audio_devices::{AlsaDirection, probe_alsa_period_range};
@@ -1001,6 +1014,35 @@ mod calibrator {
                 device.supported_sample_rates,
                 device.supported_bits,
             );
+        }
+    }
+
+    #[cfg(target_os = "openbsd")]
+    fn list_devices() {
+        println!("default  Default (sndio)  input=true output=true");
+        let mut paths: Vec<String> = std::fs::read_dir("/dev")
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter_map(|entry| {
+                        let path = entry.path();
+                        let name = path.file_name()?.to_str()?;
+                        if name.starts_with("audio")
+                            && !name.starts_with("audioctl")
+                            && name[5..].chars().all(|c| c.is_ascii_digit())
+                        {
+                            Some(path.to_string_lossy().into_owned())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        paths.sort();
+        paths.dedup();
+        for device in paths {
+            println!("{device}  {device} (sndio sun)  input=true output=true");
         }
     }
 

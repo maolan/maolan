@@ -536,6 +536,7 @@ impl Maolan {
                         tasks.push(self.send(Action::SetClipPitchCorrection {
                             track_name: track_name.clone(),
                             clip_index: prepared.clip_index,
+                            layer_id: None,
                             preview_name: Some(prepared.preview_name.clone()),
                             source_name: original.pitch_correction_source_name.clone(),
                             source_offset: original.pitch_correction_source_offset,

@@ -212,6 +212,13 @@ impl Maolan {
                 .iter()
                 .map(Self::audio_clip_to_data)
                 .collect(),
+            layers: clip
+                .layers
+                .iter()
+                .map(|layer| Self::audio_layer_to_data(clip, layer))
+                .collect(),
+            content_kind: clip.content_kind,
+            layer_manifest: clip.layer_manifest.clone(),
         };
         for child in &mut data.grouped_clips {
             child.fade_enabled = false;
@@ -219,6 +226,36 @@ impl Maolan {
             child.fade_out_samples = 0;
         }
         data
+    }
+
+    fn audio_layer_to_data(
+        parent: &crate::state::AudioClip,
+        layer: &crate::state::AudioClipLayer,
+    ) -> maolan_engine::message::AudioClipLayerData {
+        let start_delta = parent.start as i128 - layer.clip.start as i128;
+        let offset = if start_delta >= 0 {
+            layer.clip.offset.saturating_add(start_delta as usize)
+        } else {
+            layer
+                .clip
+                .offset
+                .saturating_sub(start_delta.unsigned_abs() as usize)
+        };
+        let mut clip = Self::audio_clip_to_data(&layer.clip);
+        clip.start = parent.start;
+        clip.length = parent.length;
+        clip.offset = offset;
+        maolan_engine::message::AudioClipLayerData {
+            id: layer.id.clone(),
+            name: layer.name.clone(),
+            role: layer.role.clone(),
+            color: layer.color,
+            kind: layer.kind.clone(),
+            muted: layer.muted,
+            solo: layer.solo,
+            donor_point_indices: layer.donor_point_indices.clone(),
+            clip,
+        }
     }
 
     pub(crate) fn audio_clip_from_data(
@@ -253,6 +290,7 @@ impl Maolan {
                 .pitch_correction_points
                 .iter()
                 .map(|point| crate::state::PitchCorrectionPoint {
+                    layer_id: None,
                     start_sample: point.start_sample,
                     length_samples: point.length_samples,
                     detected_midi_pitch: point.detected_midi_pitch,
@@ -276,8 +314,49 @@ impl Maolan {
                     Self::audio_clip_from_data(child, max_length_samples, source_length_samples)
                 })
                 .collect(),
+            layers: data
+                .layers
+                .iter()
+                .map(|layer| crate::state::AudioClipLayer {
+                    id: layer.id.clone(),
+                    name: layer.name.clone(),
+                    role: layer.role.clone(),
+                    color: layer.color,
+                    kind: layer.kind.clone(),
+                    muted: layer.muted,
+                    solo: layer.solo,
+                    donor_point_indices: layer.donor_point_indices.clone(),
+                    clip: {
+                        let mut layer_clip = Self::audio_clip_from_data(
+                            &layer.clip,
+                            max_length_samples,
+                            source_length_samples,
+                        );
+                        let start_delta = data.start as i128 - layer.clip.start as i128;
+                        layer_clip.offset = if start_delta >= 0 {
+                            layer.clip.offset.saturating_add(start_delta as usize)
+                        } else {
+                            layer
+                                .clip
+                                .offset
+                                .saturating_sub(start_delta.unsigned_abs() as usize)
+                        };
+                        layer_clip.start = data.start;
+                        layer_clip.length = data.length;
+                        layer_clip
+                    },
+                })
+                .collect(),
+            content_kind: data.content_kind,
+            layer_manifest: data.layer_manifest.clone(),
         };
         clip.normalize_group_children();
+        for layer in &mut clip.layers {
+            layer.clip.gain_db = 0.0;
+            layer.clip.fade_enabled = false;
+            layer.clip.fade_in_samples = 0;
+            layer.clip.fade_out_samples = 0;
+        }
         clip
     }
 
@@ -331,51 +410,67 @@ impl Maolan {
     }
 
     pub(crate) fn audio_clip_add_action(
+        &self,
         clip_id: &str,
         track_name: &str,
         clip: &crate::state::AudioClip,
         start: usize,
         length: usize,
     ) -> maolan_engine::message::Action {
-        maolan_engine::message::Action::AddClip {
-            clip_id: clip_id.to_string(),
-            name: clip.name.clone(),
-            track_name: track_name.to_string(),
-            start,
-            length,
-            offset: clip.offset,
-            input_channel: clip.input_channel,
-            muted: clip.muted,
-            reversed: clip.reversed,
-            groove: clip.groove.clone(),
-            gain_db: clip.gain_db,
-            peaks_file: clip.peaks_file.clone(),
-            kind: Kind::Audio,
-            fade_enabled: clip.fade_enabled,
-            fade_in_samples: clip.fade_in_samples,
-            fade_out_samples: clip.fade_out_samples,
-            source_name: clip.pitch_correction_source_name.clone(),
-            source_offset: clip.pitch_correction_source_offset,
-            source_length: clip.pitch_correction_source_length,
-            preview_name: clip.pitch_correction_preview_name.clone(),
-            pitch_correction_points: clip
-                .pitch_correction_points
-                .iter()
-                .map(|point| maolan_engine::message::PitchCorrectionPointData {
-                    start_sample: point.start_sample,
-                    length_samples: point.length_samples,
-                    detected_midi_pitch: point.detected_midi_pitch,
-                    target_midi_pitch: point.target_midi_pitch,
-                    clarity: point.clarity,
-                })
-                .collect(),
-            pitch_correction_frame_likeness: clip.pitch_correction_frame_likeness,
-            pitch_correction_inertia_ms: clip.pitch_correction_inertia_ms,
-            pitch_correction_formant_compensation: clip.pitch_correction_formant_compensation,
-            pitch_correction_detector: clip.pitch_correction_detector,
-            pitch_correction_mode: clip.pitch_correction_mode,
-            plugin_graph_json: clip.plugin_graph_json.clone(),
-        }
+        let content_kind = self
+            .state
+            .read()
+            .expect("state lock poisoned")
+            .tracks
+            .iter()
+            .find(|track| track.name == track_name)
+            .map(|track| track.pitch_content_kind)
+            .unwrap_or_default();
+        maolan_engine::message::Action::ApplyGroupedActions(vec![
+            maolan_engine::message::Action::TrackSetContentKind {
+                track_name: track_name.to_string(),
+                content_kind,
+            },
+            maolan_engine::message::Action::AddClip {
+                clip_id: clip_id.to_string(),
+                name: clip.name.clone(),
+                track_name: track_name.to_string(),
+                start,
+                length,
+                offset: clip.offset,
+                input_channel: clip.input_channel,
+                muted: clip.muted,
+                reversed: clip.reversed,
+                groove: clip.groove.clone(),
+                gain_db: clip.gain_db,
+                peaks_file: clip.peaks_file.clone(),
+                kind: Kind::Audio,
+                fade_enabled: clip.fade_enabled,
+                fade_in_samples: clip.fade_in_samples,
+                fade_out_samples: clip.fade_out_samples,
+                source_name: clip.pitch_correction_source_name.clone(),
+                source_offset: clip.pitch_correction_source_offset,
+                source_length: clip.pitch_correction_source_length,
+                preview_name: clip.pitch_correction_preview_name.clone(),
+                pitch_correction_points: clip
+                    .pitch_correction_points
+                    .iter()
+                    .map(|point| maolan_engine::message::PitchCorrectionPointData {
+                        start_sample: point.start_sample,
+                        length_samples: point.length_samples,
+                        detected_midi_pitch: point.detected_midi_pitch,
+                        target_midi_pitch: point.target_midi_pitch,
+                        clarity: point.clarity,
+                    })
+                    .collect(),
+                pitch_correction_frame_likeness: clip.pitch_correction_frame_likeness,
+                pitch_correction_inertia_ms: clip.pitch_correction_inertia_ms,
+                pitch_correction_formant_compensation: clip.pitch_correction_formant_compensation,
+                pitch_correction_detector: clip.pitch_correction_detector,
+                pitch_correction_mode: clip.pitch_correction_mode,
+                plugin_graph_json: clip.plugin_graph_json.clone(),
+            },
+        ])
     }
 
     pub(crate) fn midi_clip_add_action(

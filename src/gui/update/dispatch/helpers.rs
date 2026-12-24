@@ -68,6 +68,11 @@ impl Maolan {
 
         self.session_ops.has_unsaved_changes = true;
         let fade_enabled = summary.fade_in_samples > 0 || summary.fade_out_samples > 0;
+        let editor_task = maolan_editor::app::update(
+            &mut self.audio_editor,
+            maolan_editor::app::Message::EditAction(action),
+        )
+        .map(Message::AudioEditor);
         self.send(Action::ApplyGroupedActions(vec![
             Action::SetClipFade {
                 track_name: ctx.track_name.clone(),
@@ -90,6 +95,7 @@ impl Maolan {
                 reversed: summary.reversed,
             },
         ]))
+        .chain(editor_task)
     }
 
     pub(super) fn preserve_plugin_graph_states_from_cache(

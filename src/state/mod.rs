@@ -18,7 +18,7 @@ use crate::message::{
     TrackAutomationTarget,
 };
 
-pub use clip::{AudioClip, ClipPeaks, MIDIClip, generate_clip_id};
+pub use clip::{AudioClip, AudioClipLayer, ClipPeaks, MIDIClip, generate_clip_id};
 pub use connection::Connection;
 #[cfg(target_os = "macos")]
 use maolan_engine::au::{AuPluginInfo, AuPluginState};
@@ -1634,11 +1634,14 @@ pub struct StateData {
     pub pending_folder_template_loads: Vec<PendingFolderTemplateLoad>,
     pub piano: Option<PianoData>,
     pub pitch_correction: Option<PitchCorrectionData>,
+    pub pitch_correction_active_layers: Option<HashSet<String>>,
+    pub pitch_correction_primary_layer: Option<String>,
     pub pitch_correction_selected_points: HashSet<usize>,
     pub pitch_correction_dragging_points: Option<DraggingPitchCorrectionPoints>,
     pub pitch_correction_selecting_rect: Option<(Point, Point)>,
     pub pitch_correction_frame_likeness: f32,
     pub pitch_correction_inertia_ms: u16,
+    pub pitch_correction_vibrato_depth: f32,
     pub pitch_correction_formant_compensation: bool,
     pub pitch_correction_detector: maolan_engine::message::PitchCorrectionDetector,
     pub pitch_correction_mode: maolan_engine::message::PitchCorrectionMode,
@@ -1906,11 +1909,14 @@ impl Default for StateData {
             pending_folder_template_loads: Vec::new(),
             piano: None,
             pitch_correction: None,
+            pitch_correction_active_layers: None,
+            pitch_correction_primary_layer: None,
             pitch_correction_selected_points: HashSet::new(),
             pitch_correction_dragging_points: None,
             pitch_correction_selecting_rect: None,
             pitch_correction_frame_likeness: DEFAULT_PITCH_CORRECTION_FRAME_LIKENESS,
             pitch_correction_inertia_ms: DEFAULT_PITCH_CORRECTION_INERTIA_MS,
+            pitch_correction_vibrato_depth: 1.0,
             pitch_correction_formant_compensation: DEFAULT_PITCH_CORRECTION_FORMANT_COMPENSATION,
             pitch_correction_detector: Default::default(),
             pitch_correction_mode: Default::default(),
