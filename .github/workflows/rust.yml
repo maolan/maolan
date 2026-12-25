@@ -114,7 +114,13 @@ jobs:
           prepare: |
             pkg install -y rust pkgconf jackit llvm19 vulkan-loader libX11 libxcb libxkbcommon
           run: |
+            echo "=== Checking formating ==="
+            cargo fmt --check
+            echo "=== Building ==="
+            cargo build --workspace
+            echo "=== Checking clippy ==="
             cargo clippy --all-targets -- -D warnings
+            echo "=== Running tests ==="
             cargo test --all-targets
 
   lint-and-test-openbsd:
@@ -142,10 +148,16 @@ jobs:
           copyback: true
           cache-after-prepare: true
           prepare: |
-            pkg_add -I rust rust-clippy jack vulkan-loader llvm libxkbcommon
+            pkg_add -I rust rust-clippy rust-rustfmt jack vulkan-loader llvm libxkbcommon
           run: |
             ulimit -d 8388608
+            echo "=== Checking formating ==="
+            cargo fmt --check
+            echo "=== Building ==="
+            cargo build --workspace
+            echo "=== Checking clippy ==="
             cargo clippy --all-targets -- -D warnings
+            echo "=== Running tests ==="
             cargo test --all-targets
 
   build-release-ubuntu:
