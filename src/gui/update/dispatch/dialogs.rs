@@ -51,6 +51,12 @@ impl Maolan {
                 }
             }
             Message::Cancel => {
+                if let Some(cancel) = self.generate.vespa_cancel.as_ref() {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    self.state.write().expect("state lock poisoned").message =
+                        "Cancelling VESPA separation...".to_string();
+                    return Task::none();
+                }
                 if self.generate.clip_vocal_in_progress {
                     return self.handle_vocal_message(Message::ClipVocalConversionCancel);
                 }

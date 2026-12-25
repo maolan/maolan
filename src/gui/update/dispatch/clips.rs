@@ -533,6 +533,15 @@ impl Maolan {
             } => {
                 return self.open_clip_pitch_correction(track_idx.clone(), clip_idx);
             }
+            Message::ClipSeparateVespa {
+                ref track_idx,
+                clip_idx,
+            } => {
+                return self.start_vespa_separation(track_idx.clone(), clip_idx);
+            }
+            Message::ClipVespaSeparationFinished { request, result } => {
+                return self.finish_vespa_separation(request, result);
+            }
             Message::ClipExportPitchCorrectionMidi {
                 ref track_idx,
                 clip_idx,
@@ -588,7 +597,7 @@ impl Maolan {
                 clip_idx,
                 path: Some(ref path),
             } => {
-                let (clip_name, points) = {
+                let (clip_name, points, raw_points, vibrato_depth) = {
                     let state = self.state.read().expect("state lock poisoned");
                     let Some((clip_name, clip_points)) = state
                         .tracks
@@ -601,16 +610,21 @@ impl Maolan {
                             "Audio clip not found".to_string();
                         return Task::none();
                     };
-                    let points = state
+                    let (points, raw_points) = state
                         .pitch_correction
                         .as_ref()
                         .filter(|pitch| {
                             pitch.track_idx == *track_idx && pitch.clip_index == clip_idx
                         })
-                        .map(|pitch| pitch.points.clone())
-                        .filter(|points| !points.is_empty())
-                        .unwrap_or(clip_points);
-                    (clip_name, points)
+                        .map(|pitch| (pitch.points.clone(), pitch.raw_points.clone()))
+                        .filter(|(points, _)| !points.is_empty())
+                        .unwrap_or((clip_points, Vec::new()));
+                    (
+                        clip_name,
+                        points,
+                        raw_points,
+                        state.pitch_correction_vibrato_depth,
+                    )
                 };
                 if points.is_empty() {
                     self.state.write().expect("state lock poisoned").message =
@@ -621,6 +635,8 @@ impl Maolan {
                     path,
                     self.transport.playback_rate_hz.max(1.0) as u32,
                     &points,
+                    &raw_points,
+                    vibrato_depth,
                 ) {
                     Ok(note_count) => {
                         self.state.write().expect("state lock poisoned").message = format!(
@@ -2237,11 +2253,11 @@ impl Maolan {
                                         Action::AddGroupedClip {
                                             track_name: target_track.clone(),
                                             kind: Kind::Audio,
-                                            audio_clip: Some(data),
+                                            audio_clip: Some(Box::new(data)),
                                             midi_clip: None,
                                         }
                                     } else {
-                                        Self::audio_clip_add_action(
+                                        self.audio_clip_add_action(
                                             &dragged.clip_id,
                                             &target_track,
                                             clip,
@@ -2293,11 +2309,11 @@ impl Maolan {
                                             Action::AddGroupedClip {
                                                 track_name: target_track.clone(),
                                                 kind: Kind::Audio,
-                                                audio_clip: Some(data),
+                                                audio_clip: Some(Box::new(data)),
                                                 midi_clip: None,
                                             }
                                         } else {
-                                            Self::audio_clip_add_action(
+                                            self.audio_clip_add_action(
                                                 &clip.id,
                                                 &target_track,
                                                 clip,

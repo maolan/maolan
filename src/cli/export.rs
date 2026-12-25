@@ -35,8 +35,10 @@ fn quantize_samples_kernel<S: Simd>(
     let vmin = S::f32s::splat(simd, min);
     let vmax = S::f32s::splat(simd, max);
     let mut quantized = vec![0; mixed_buffer.len()];
-    let mut src_chunks = mixed_buffer.chunks_exact(S::f32s::LEN);
-    let mut dst_chunks = quantized.chunks_exact_mut(S::i32s::LEN);
+    let src_lane_count = S::f32s::LEN;
+    let dst_lane_count = S::i32s::LEN;
+    let mut src_chunks = mixed_buffer.chunks_exact(src_lane_count);
+    let mut dst_chunks = quantized.chunks_exact_mut(dst_lane_count);
     for (src, dst) in src_chunks.by_ref().zip(dst_chunks.by_ref()) {
         let samples = S::f32s::from_slice(simd, src);
         let scaled = samples.min(upper).max(lower) * scale;

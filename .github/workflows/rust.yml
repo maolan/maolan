@@ -87,6 +87,67 @@ jobs:
       - name: Run tests
         run: cargo test --all-targets
 
+  lint-and-test-freebsd:
+    if: ${{ !inputs.release_build }}
+    runs-on: ubuntu-latest
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.ci-cache/cargo
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-cache/target
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: .ci-cache
+          key: freebsd-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: freebsd-cargo-
+
+      - name: Test in FreeBSD
+        uses: vmactions/freebsd-vm@v1
+        with:
+          mem: 12288
+          envs: CARGO_HOME CARGO_TARGET_DIR CARGO_TERM_COLOR
+          sync: rsync
+          copyback: true
+          cache-after-prepare: true
+          prepare: |
+            pkg install -y rust pkgconf jackit llvm19 vulkan-loader libX11 libxcb libxkbcommon
+          run: |
+            cargo clippy --all-targets -- -D warnings
+            cargo test --all-targets
+
+  lint-and-test-openbsd:
+    if: ${{ !inputs.release_build }}
+    runs-on: ubuntu-latest
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.ci-cache/cargo
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-cache/target
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: .ci-cache
+          key: openbsd-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: openbsd-cargo-
+
+      - name: Test in OpenBSD
+        uses: vmactions/openbsd-vm@v1
+        with:
+          mem: 12288
+          envs: CARGO_HOME CARGO_TARGET_DIR CARGO_TERM_COLOR
+          sync: rsync
+          copyback: true
+          cache-after-prepare: true
+          prepare: |
+            pkg_add -I rust rust-clippy jack vulkan-loader llvm libxkbcommon
+          run: |
+            ulimit -d 8388608
+            cargo clippy --all-targets -- -D warnings
+            cargo test --all-targets
+
   build-release-ubuntu:
     if: ${{ inputs.release_build }}
     runs-on: ubuntu-latest
@@ -255,6 +316,198 @@ jobs:
           name: ${{ env.ASSET_BASENAME }}
           path: dist/
 
+  build-release-freebsd:
+    if: ${{ inputs.release_build }}
+    runs-on: ubuntu-latest
+    env:
+      ASSET_BASENAME: maolan-${{ inputs.release_tag }}-freebsd-x86_64
+      CARGO_HOME: ${{ github.workspace }}/.ci-cache/cargo
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-cache/target
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: .ci-cache
+          key: freebsd-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: freebsd-cargo-
+
+      - name: Build and package in FreeBSD
+        uses: vmactions/freebsd-vm@v1
+        with:
+          mem: 12288
+          envs: ASSET_BASENAME CARGO_HOME CARGO_TARGET_DIR CARGO_TERM_COLOR
+          sync: rsync
+          copyback: true
+          cache-after-prepare: true
+          prepare: |
+            pkg install -y rust pkgconf jackit llvm19 vulkan-loader libX11 libxcb libxkbcommon
+          run: |
+            cargo build --release --workspace
+            version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
+            package_root="$PWD/.release-package/root"
+            mkdir -p dist ".release-package/${ASSET_BASENAME}" \
+              "$package_root/usr/local/bin" \
+              "$package_root/usr/local/share/applications" \
+              "$package_root/usr/local/share/icons/hicolor/scalable/apps" \
+              "$package_root/usr/local/share/doc/maolan"
+            for binary in maolan maolan-cli maolan-osc maolan-plugin-host; do
+              cp "${CARGO_TARGET_DIR}/release/$binary" ".release-package/${ASSET_BASENAME}/$binary"
+              install -m 755 "${CARGO_TARGET_DIR}/release/$binary" "$package_root/usr/local/bin/$binary"
+            done
+            cp assets/images/maolan.svg ".release-package/${ASSET_BASENAME}/maolan.svg"
+            cp assets/desktop/maolan.desktop ".release-package/${ASSET_BASENAME}/maolan.desktop"
+            tar -C .release-package -czf "dist/${ASSET_BASENAME}.tar.gz" "${ASSET_BASENAME}"
+            install -m 644 assets/desktop/maolan.desktop "$package_root/usr/local/share/applications/maolan.desktop"
+            install -m 644 assets/images/maolan.svg "$package_root/usr/local/share/icons/hicolor/scalable/apps/maolan.svg"
+            install -m 644 README.md LICENSE "$package_root/usr/local/share/doc/maolan/"
+            cat > .release-package/manifest <<EOF
+            name: "maolan"
+            version: "${version}"
+            origin: "audio/maolan"
+            comment: "Rust digital audio workstation"
+            desc: "Maolan is a DAW for recording, editing, routing, automation, export, and plugin hosting."
+            maintainer: "Maolan Team <studio@maolan.rs>"
+            www: "https://maolan.rs"
+            prefix: "/usr/local"
+            deps: {
+              jackit: {
+                origin: "audio/jack",
+                version: "$(pkg query '%v' jackit)"
+              },
+              vulkan-loader: {
+                origin: "graphics/vulkan-loader",
+                version: "$(pkg query '%v' vulkan-loader)"
+              },
+              libX11: {
+                origin: "x11/libX11",
+                version: "$(pkg query '%v' libX11)"
+              },
+              libxcb: {
+                origin: "x11/libxcb",
+                version: "$(pkg query '%v' libxcb)"
+              },
+              libxkbcommon: {
+                origin: "x11/libxkbcommon",
+                version: "$(pkg query '%v' libxkbcommon)"
+              }
+            }
+            EOF
+            cat > .release-package/plist <<'EOF'
+            bin/maolan
+            bin/maolan-cli
+            bin/maolan-osc
+            bin/maolan-plugin-host
+            share/applications/maolan.desktop
+            share/icons/hicolor/scalable/apps/maolan.svg
+            share/doc/maolan/README.md
+            share/doc/maolan/LICENSE
+            EOF
+            pkg create -o dist -M .release-package/manifest -p .release-package/plist -r "$package_root"
+
+      - name: Upload FreeBSD artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ASSET_BASENAME }}
+          path: dist/
+
+  build-release-openbsd:
+    if: ${{ inputs.release_build }}
+    runs-on: ubuntu-latest
+    env:
+      ASSET_BASENAME: maolan-${{ inputs.release_tag }}-openbsd-x86_64
+      CARGO_HOME: ${{ github.workspace }}/.ci-cache/cargo
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-cache/target
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: .ci-cache
+          key: openbsd-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: openbsd-cargo-
+
+      - name: Build and package in OpenBSD
+        uses: vmactions/openbsd-vm@v1
+        with:
+          mem: 12288
+          envs: ASSET_BASENAME CARGO_HOME CARGO_TARGET_DIR CARGO_TERM_COLOR
+          sync: rsync
+          copyback: true
+          cache-after-prepare: true
+          prepare: |
+            pkg_add -I rust rust-clippy jack vulkan-loader llvm libxkbcommon
+          run: |
+            ulimit -d 8388608
+            cargo build --release --workspace
+            version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
+            package_root="$PWD/.release-package/root"
+            mkdir -p dist ".release-package/${ASSET_BASENAME}" \
+              "$package_root/usr/local/bin" \
+              "$package_root/usr/local/share/applications" \
+              "$package_root/usr/local/share/icons/hicolor/scalable/apps" \
+              "$package_root/usr/local/share/doc/maolan"
+            for binary in maolan maolan-cli maolan-osc maolan-plugin-host; do
+              cp "${CARGO_TARGET_DIR}/release/$binary" ".release-package/${ASSET_BASENAME}/$binary"
+              install -m 755 "${CARGO_TARGET_DIR}/release/$binary" "$package_root/usr/local/bin/$binary"
+            done
+            cp assets/images/maolan.svg ".release-package/${ASSET_BASENAME}/maolan.svg"
+            cp assets/desktop/maolan.desktop ".release-package/${ASSET_BASENAME}/maolan.desktop"
+            tar -C .release-package -czf "dist/${ASSET_BASENAME}.tar.gz" "${ASSET_BASENAME}"
+            install -m 644 assets/desktop/maolan.desktop "$package_root/usr/local/share/applications/maolan.desktop"
+            install -m 644 assets/images/maolan.svg "$package_root/usr/local/share/icons/hicolor/scalable/apps/maolan.svg"
+            install -m 644 README.md LICENSE "$package_root/usr/local/share/doc/maolan/"
+            cat > .release-package/DESCR <<'EOF'
+            Maolan is a digital audio workstation for recording, editing,
+            routing, automation, export, and out-of-process plugin hosting.
+            EOF
+            cat > .release-package/PLIST <<'EOF'
+            @cwd /usr/local
+            @bin bin/maolan
+            @bin bin/maolan-cli
+            @bin bin/maolan-osc
+            @bin bin/maolan-plugin-host
+            share/applications/maolan.desktop
+            share/icons/hicolor/scalable/apps/maolan.svg
+            share/doc/maolan/README.md
+            share/doc/maolan/LICENSE
+            EOF
+            jack_package=$(pkg_info -e 'jack-*' | head -n 1)
+            jack_package=${jack_package#inst:}
+            jack_library=$(pkg_info -L jack | sed -n 's|.*/libjack\.so\.||p' | head -n 1)
+            vulkan_package=$(pkg_info -e 'vulkan-loader-*' | head -n 1)
+            vulkan_package=${vulkan_package#inst:}
+            vulkan_library=$(pkg_info -L vulkan-loader | sed -n 's|.*/libvulkan\.so\.||p' | head -n 1)
+            xkbcommon_package=$(pkg_info -e 'libxkbcommon-*' | head -n 1)
+            xkbcommon_package=${xkbcommon_package#inst:}
+            xkbcommon_library=$(pkg_info -L libxkbcommon | sed -n 's|.*/libxkbcommon\.so\.||p' | head -n 1)
+            pkg_create \
+              -A amd64 \
+              -B "$package_root" \
+              -D COMMENT="Rust digital audio workstation" \
+              -D FULLPKGPATH="audio/maolan" \
+              -D PORTSDIR="/usr/ports" \
+              -D HOMEPAGE="https://maolan.rs" \
+              -D MAINTAINER="Maolan Team <studio@maolan.rs>" \
+              -d .release-package/DESCR \
+              -f .release-package/PLIST \
+              -P "audio/jack:jack-*:${jack_package}" \
+              -P "graphics/vulkan-loader:vulkan-loader-*:${vulkan_package}" \
+              -P "x11/libxkbcommon:libxkbcommon-*:${xkbcommon_package}" \
+              -W "jack.${jack_library}" \
+              -W "vulkan.${vulkan_library}" \
+              -W "xkbcommon.${xkbcommon_library}" \
+              -p /usr/local \
+              "dist/maolan-${version}.tgz"
+
+      - name: Upload OpenBSD artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ASSET_BASENAME }}
+          path: dist/
+
   publish-release-assets:
     if: ${{ inputs.release_build }}
     runs-on: ubuntu-latest
@@ -262,6 +515,8 @@ jobs:
       - build-release-ubuntu
       - build-release-macos
       - build-release-windows
+      - build-release-freebsd
+      - build-release-openbsd
     steps:
       - uses: actions/checkout@v6
 
@@ -277,7 +532,7 @@ jobs:
           TAG_NAME: ${{ inputs.release_tag }}
           REPOSITORY: ${{ github.repository }}
         run: |
-          mapfile -t artifacts < <(find dist -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.rpm' -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \) | sort)
+          mapfile -t artifacts < <(find dist -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.rpm' -o -name '*.pkg' -o -name '*.tgz' -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \) | sort)
 
           if [ "${#artifacts[@]}" -eq 0 ]; then
             echo "No release artifacts found in dist/"

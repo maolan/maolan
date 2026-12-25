@@ -670,6 +670,7 @@ impl Maolan {
                                             pitch_correction_points: pitch_correction_points
                                                 .iter()
                                                 .map(|point| crate::state::PitchCorrectionPoint {
+                                                    layer_id: None,
                                                     start_sample: point.start_sample,
                                                     length_samples: point.length_samples,
                                                     detected_midi_pitch: point.detected_midi_pitch,
@@ -690,6 +691,9 @@ impl Maolan {
                                             take_lane_locked: false,
                                             plugin_graph_json: plugin_graph_json.clone(),
                                             grouped_clips: vec![],
+                                            layers: vec![],
+                                            content_kind: Default::default(),
+                                            layer_manifest: None,
                                         };
                                         track.audio.clips.push(clip);
                                     }
@@ -1040,6 +1044,7 @@ impl Maolan {
                             }
                         }
                         Action::SetClipPitchCorrection {
+                            layer_id: None,
                             track_name,
                             clip_index,
                             preview_name,
@@ -1063,6 +1068,7 @@ impl Maolan {
                                 clip.pitch_correction_points = pitch_correction_points
                                     .iter()
                                     .map(|point| crate::state::PitchCorrectionPoint {
+                                        layer_id: None,
                                         start_sample: point.start_sample,
                                         length_samples: point.length_samples,
                                         detected_midi_pitch: point.detected_midi_pitch,

@@ -285,6 +285,8 @@ pub struct Track {
         with = "color_option_def"
     )]
     pub color: Option<Color>,
+    #[serde(default)]
+    pub pitch_content_kind: maolan_engine::message::PitchContentKind,
 }
 
 fn default_automation_mode() -> TrackAutomationMode {
@@ -343,6 +345,7 @@ impl Track {
             setup_open: false,
             position: Point::new(100.0, 100.0),
             color: None,
+            pitch_content_kind: maolan_engine::message::PitchContentKind::Instrument,
         };
         track.height = track.min_height_for_layout().max(TRACK_MIN_HEIGHT);
         track

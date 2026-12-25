@@ -72,6 +72,14 @@ pub struct ClipStretchRequest {
 pub type ClipStretchResult = (ClipStretchRequest, Result<(String, usize), String>);
 
 #[derive(Debug, Clone)]
+pub struct ClipVespaSeparationRequest {
+    pub track_idx: String,
+    pub clip_idx: usize,
+    pub clip_name: String,
+    pub start: usize,
+}
+
+#[derive(Debug, Clone)]
 pub struct ClipPitchCorrectionRequest {
     pub track_idx: String,
     pub clip_idx: usize,

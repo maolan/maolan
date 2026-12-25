@@ -1,64 +1,15 @@
 [package]
 name = "maolan"
-default-run = "maolan"
 version = "0.4.3"
 edition = "2024"
 description = "Rust DAW application for recording, editing, routing, automation, export, and plugin hosting"
-authors = ["Maolan Team"]
-license = "BSD-2-Clause"
 readme = "README.md"
-repository = "https://github.com/maolan/maolan"
 homepage = "https://maolan.rs"
-keywords = ["audio", "midi", "daw", "clap", "lv2"]
+repository = "https://github.com/maolan/maolan"
+license = "BSD-2-Clause"
+keywords = ["audio", "clap", "daw", "lv2", "midi"]
 categories = ["multimedia::audio"]
-
-[profile.dev]
-opt-level = 3
-debug = true
-
-[dependencies]
-anyhow = "1.0.105"
-chrono = "0.4"
-crossterm = "0.29.0"
-dirs = "7.0.0"
-ebur128 = "0.1"
-hf-hub = { version = "1.0.0", default-features = false, features = ["blocking", "rustls-tls"] }
-maolan-editor = { version = "0.1.9", default-features = false, features = ["embedded"] }
-maolan-engine = { version = "0.4.39", features = ["audio", "midi", "plugins", "mixosc"] }
-maolan-generate = "0.0.24"
-maolan-pitch = "0.0.3"
-maolan-plugin-host = "0.1.3"
-maolan-vocal = "0.0.5"
-maolan-widgets = "0.1.11"
-mixosc = "0.0.18"
-midly = "0.5.3"
-pitch-detection = "0.3.0"
-ratatui = "0.30.2"
-regex = "1.13.2"
-rfd = "0.18.0"
-rubato = "5.1.1"
-fearless_simd = { version = "1.3.0", features = ["force_support_fallback"] }
-fearless_simd_macros = "0.1"
-serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
-tokio = { version = "1.54.2", features = ["full"] }
-toml = "1.2.3"
-timestretch = "0.17.0"
-tracing = "0.1.45"
-tracing-subscriber = "0.3.24"
-uuid = { version = "1.29", features = ["v4"] }
-
-[target.'cfg(unix)'.dependencies]
-nix = { version = "0.32.0", features = ["signal", "process", "user"] }
-
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-x11-dl = "2.21.0"
-
-[target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.101.0", features = ["Win32_Devices_Properties", "Win32_Media_Audio", "Win32_Media_Multimedia", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem"] }
-
-[build-dependencies]
-winresource = "0.1"
+default-run = "maolan"
 
 [package.metadata.deb]
 name = "maolan"
@@ -66,35 +17,85 @@ maintainer = "Maolan Team <studio@maolan.rs>"
 section = "sound"
 priority = "optional"
 copyright = "2026, Maolan Team <studio@maolan.rs>"
-depends = "jackd2 | pipewire-jack, libasound2t64 | libasound2, libx11-6"
+depends = "libc6, libjack-jackd2-0, libasound2, libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0"
 assets = [
   ["target/release/maolan", "usr/bin/", "755"],
   ["target/release/maolan-cli", "usr/bin/", "755"],
   ["target/release/maolan-osc", "usr/bin/", "755"],
-  ["target/release/maolan-plugin-host", "usr/bin/", "755"],
-  ["assets/desktop/maolan.desktop", "usr/share/applications/", "644"],
-  ["assets/images/maolan.svg", "usr/share/icons/hicolor/scalable/apps/maolan.svg", "644"],
   ["README.md", "usr/share/doc/maolan/", "644"],
   ["LICENSE", "usr/share/doc/maolan/", "644"],
+  ["assets/maolan.desktop", "usr/share/applications/", "644"],
+  ["assets/maolan.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
 ]
 
 [package.metadata.generate-rpm]
 name = "maolan"
-summary = "Rust Digital Audio Workstation"
+summary = "Maolan digital audio workstation"
 license = "BSD-2-Clause"
 url = "https://github.com/maolan/maolan"
 assets = [
   { source = "target/release/maolan", dest = "/usr/bin/maolan", mode = "755" },
   { source = "target/release/maolan-cli", dest = "/usr/bin/maolan-cli", mode = "755" },
   { source = "target/release/maolan-osc", dest = "/usr/bin/maolan-osc", mode = "755" },
-  { source = "target/release/maolan-plugin-host", dest = "/usr/bin/maolan-plugin-host", mode = "755" },
-  { source = "assets/desktop/maolan.desktop", dest = "/usr/share/applications/maolan.desktop", mode = "644" },
-  { source = "assets/images/maolan.svg", dest = "/usr/share/icons/hicolor/scalable/apps/maolan.svg", mode = "644" },
   { source = "README.md", dest = "/usr/share/doc/maolan/README.md", mode = "644" },
   { source = "LICENSE", dest = "/usr/share/doc/maolan/LICENSE", mode = "644" },
+  { source = "assets/maolan.desktop", dest = "/usr/share/applications/maolan.desktop", mode = "644" },
+  { source = "assets/maolan.png", dest = "/usr/share/icons/hicolor/256x256/apps/maolan.png", mode = "644" },
 ]
 
 [package.metadata.generate-rpm.requires]
-"(jack-audio-connection-kit or pipewire-jack-audio-connection-kit)" = "*"
+"jack-audio-connection-kit" = "*"
 "alsa-lib" = "*"
 "libX11" = "*"
+"libxcb" = "*"
+"libxkbcommon" = "*"
+"libxkbcommon-x11" = "*"
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = "0.4"
+crossterm = "0.29.0"
+dirs = "7.0.0"
+ebur128 = "0.1"
+fearless_simd = { version = "1.3.0", features = ["force_support_fallback"] }
+fearless_simd_macros = "0.1"
+hf-hub = { version = "1.0.0", default-features = false, features = ["blocking", "rustls-tls"] }
+maolan-editor = { version = "0.1.11", default-features = false, features = ["embedded"] }
+maolan-engine = { version = "0.4.42", features = ["audio", "midi", "mixosc", "plugins"] }
+maolan-generate = "0.0.24"
+maolan-pitch = "0.0.4"
+maolan-plugin-host = "0.1.3"
+maolan-vespa = "0.0.1"
+maolan-vocal = "0.0.7"
+maolan-widgets = "0.1.12"
+midly = "0.5.3"
+mixosc = "0.0.19"
+pitch-detection = "0.3.0"
+ratatui = "0.30.2"
+regex = "1.13.2"
+rfd = "0.18.0"
+rubato = "5.1.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+timestretch = "0.17.0"
+tokio = { version = "1.54.2", features = ["full"] }
+toml = "1.2.3"
+tracing = "0.1.45"
+tracing-subscriber = "0.3.24"
+uuid = { version = "1.29", features = ["v4"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11-dl = "2.21.0"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.101.0", features = ["Win32_Devices_Properties", "Win32_Media_Audio", "Win32_Media_Multimedia", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem"] }
+
+[target."cfg(unix)".dependencies]
+nix = { version = "0.32.0", features = ["process", "signal", "user"] }
+
+[profile.dev]
+opt-level = 3
+debug = true
