@@ -4,9 +4,8 @@ use crate::state::{AudioClip, PitchCorrectionData, PitchCorrectionPoint, Track};
 use maolan_engine::kind::Kind;
 use maolan_engine::message::Action;
 
-fn app_with_layered_clip() -> Maolan {
-    let app = Maolan::default();
-    let manifest = maolan_vespa::SeparationManifest {
+fn sample_vespa_manifest() -> maolan_vespa::SeparationManifest {
+    maolan_vespa::SeparationManifest {
         source_sample_rate: 48_000,
         source_offset: 0,
         frames: 48_000,
@@ -23,7 +22,12 @@ fn app_with_layered_clip() -> Maolan {
             m0tet: "0.2".to_string(),
         },
         weight_license: "CC BY-NC 4.0".to_string(),
-    };
+    }
+}
+
+fn app_with_layered_clip() -> Maolan {
+    let app = Maolan::default();
+    let manifest = sample_vespa_manifest();
     let clip = AudioClip::from_vespa_manifest(
         &manifest,
         std::path::Path::new("/tmp/choir"),
@@ -45,6 +49,107 @@ fn app_with_layered_clip() -> Maolan {
         Some(clip.layers.iter().map(|layer| layer.id.clone()).collect());
     drop(state);
     app
+}
+
+#[test]
+fn vespa_messages_reach_clip_handler() {
+    let mut app = Maolan {
+        session_dir: Some(std::path::PathBuf::new()),
+        ..Maolan::default()
+    };
+    app.state
+        .write()
+        .expect("state lock poisoned")
+        .clip_context_menu = Some(crate::state::ClipContextMenuState {
+        clip: crate::state::ClipId {
+            track_idx: "missing".to_string(),
+            clip_idx: 0,
+            kind: Kind::Audio,
+        },
+        anchor: Default::default(),
+    });
+
+    let _ = app.update(crate::message::Message::ClipSeparateVespa {
+        track_idx: "missing".to_string(),
+        clip_idx: 0,
+    });
+    let state = app.state.read().expect("state lock poisoned");
+    assert!(state.clip_context_menu.is_none());
+    assert_eq!(state.message, "Audio clip not found");
+    drop(state);
+
+    let _ = app.update(crate::message::Message::ClipVespaSeparationFinished {
+        request: crate::message::ClipVespaSeparationRequest {
+            track_idx: "missing".to_string(),
+            clip_idx: 0,
+            clip_name: "missing.wav".to_string(),
+            start: 0,
+        },
+        result: Err("unused".to_string()),
+    });
+    assert_eq!(
+        app.state.read().expect("state lock poisoned").message,
+        "Vocal separation finished, but the original clip no longer exists"
+    );
+}
+
+#[test]
+fn vespa_separation_preserves_original_peaks() {
+    let manifest = sample_vespa_manifest();
+    let mut app = Maolan::default();
+    let peaks: crate::state::ClipPeaks = std::sync::Arc::new(vec![vec![[-0.75, 0.75]]]);
+    let mut track = Track::new("track".to_string(), 1.0, 1, 1, 0, 0);
+    track.audio.clips.push(AudioClip {
+        id: "source-id".to_string(),
+        name: "audio/source.wav".to_string(),
+        start: 128,
+        length: 48_000,
+        peaks_file: Some("peaks/source.json".to_string()),
+        peaks: peaks.clone(),
+        ..AudioClip::default()
+    });
+    app.state
+        .write()
+        .expect("state lock poisoned")
+        .tracks
+        .push(track);
+
+    let _ = app.finish_vespa_separation(
+        crate::message::ClipVespaSeparationRequest {
+            track_idx: "track".to_string(),
+            clip_idx: 0,
+            clip_name: "audio/source.wav".to_string(),
+            start: 128,
+        },
+        Ok((manifest.clone(), std::path::PathBuf::from("/tmp/choir"))),
+    );
+
+    let key = Maolan::audio_clip_key("track", "audio/source.wav", 128, 48_000, 0);
+    assert_eq!(
+        app.pending.pending_precomputed_peaks.get(&key),
+        Some(&peaks)
+    );
+
+    let mut layered = AudioClip::from_vespa_manifest(
+        &manifest,
+        std::path::Path::new("/tmp/choir"),
+        "audio/source.wav".to_string(),
+        128,
+    );
+    layered.peaks_file = Some("peaks/source.json".to_string());
+    let _ = app.update(crate::message::Message::Response(Ok(
+        Action::AddGroupedClip {
+            track_name: "track".to_string(),
+            kind: Kind::Audio,
+            audio_clip: Some(Box::new(Maolan::audio_clip_to_data(&layered))),
+            midi_clip: None,
+        },
+    )));
+
+    let state = app.state.read().expect("state lock poisoned");
+    let clip = state.tracks[0].audio.clips.last().expect("layered clip");
+    assert_eq!(clip.peaks, peaks);
+    assert_eq!(clip.peaks_file.as_deref(), Some("peaks/source.json"));
 }
 
 #[test]

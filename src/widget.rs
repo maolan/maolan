@@ -189,6 +189,7 @@ impl AppState for AppStateHandle {
             layers,
             active_layers: state.pitch_correction_active_layers.clone(),
             primary_layer: state.pitch_correction_primary_layer.clone(),
+            drag_audition_note: state.piano_drag_audition_note,
         }
     }
 }

@@ -806,6 +806,13 @@ impl Maolan {
                                                 clip.length,
                                                 clip.offset,
                                             );
+                                            let precomputed_peaks = self
+                                                .pending
+                                                .pending_precomputed_peaks
+                                                .remove(&key)
+                                                .or_else(|| {
+                                                    self.pending.undo_peaks_cache.remove(&key)
+                                                });
                                             let mut max_length_samples =
                                                 clip.offset.saturating_add(clip.length).max(1);
                                             let mut source_length_samples = self
@@ -844,11 +851,12 @@ impl Maolan {
                                                     source_length_samples = total_samples;
                                                 }
                                             }
-                                            let clip = Self::audio_clip_from_data(
+                                            let mut clip = Self::audio_clip_from_data(
                                                 clip,
                                                 max_length_samples,
                                                 source_length_samples,
                                             );
+                                            clip.peaks = precomputed_peaks.unwrap_or_default();
                                             track.audio.clips.push(clip);
                                         }
                                     }
