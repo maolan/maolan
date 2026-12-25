@@ -2274,7 +2274,7 @@ pub(super) fn clip_context_menu_overlay(
                     }),
                 ),
                 crate::menu::menu_item_maybe(
-                    "Separate Vocal Ensemble (VESPA)",
+                    "Separate Vocals/Instruments",
                     (!transport_active).then_some(Message::ClipSeparateVespa {
                         track_idx: track_idx.clone(),
                         clip_idx,

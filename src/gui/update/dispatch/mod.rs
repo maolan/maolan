@@ -385,6 +385,7 @@ impl Maolan {
                 | Message::ClipSetMuted { .. }
                 | Message::ClipAssignToSessionSlot { .. }
                 | Message::ClipOpenPitchCorrection { .. }
+                | Message::ClipSeparateVespa { .. }
                 | Message::UngroupClip { .. }
                 | Message::GroupSelectedClips
         ) {
@@ -795,6 +796,8 @@ impl Maolan {
             | Message::GroupSelectedClips
             | Message::UngroupClip { .. }
             | Message::ClipOpenPitchCorrection { .. }
+            | Message::ClipSeparateVespa { .. }
+            | Message::ClipVespaSeparationFinished { .. }
             | Message::ClipExportPitchCorrectionMidi { .. }
             | Message::ClipPitchCorrectionMidiFileSelected { path: Some(_), .. }
             | Message::ClipPitchCorrectionMidiFileSelected { path: None, .. }

@@ -368,6 +368,19 @@ impl Maolan {
         layered.fade_in_samples = original.fade_in_samples;
         layered.fade_out_samples = original.fade_out_samples;
         layered.plugin_graph_json = original.plugin_graph_json.clone();
+        layered.peaks_file = original.peaks_file.clone();
+        if !original.peaks.is_empty() {
+            let key = Self::audio_clip_key(
+                &request.track_idx,
+                &layered.name,
+                layered.start,
+                layered.length,
+                layered.offset,
+            );
+            self.pending
+                .pending_precomputed_peaks
+                .insert(key, original.peaks.clone());
+        }
         {
             let mut state = self.state.write().expect("state lock poisoned");
             state.pitch_correction = Some(Self::layered_pitch_correction_data(
