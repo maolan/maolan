@@ -319,6 +319,51 @@ impl Maolan {
         .into()
     }
 
+    pub(super) fn track_settings_view(
+        &self,
+        track_name: String,
+        input_latency: String,
+        output_latency: String,
+    ) -> maolan_widgets::iced::Element<'_, Message> {
+        container(
+            column![
+                text(format!("Settings for {}", track_name)).size(16),
+                row![
+                    text("Extra input latency (samples):").width(Length::Fixed(220.0)),
+                    text_input("0", &input_latency)
+                        .on_input(Message::TrackSettingsInputLatencyChanged)
+                        .width(Length::Fixed(120.0)),
+                ]
+                .spacing(10)
+                .align_y(maolan_widgets::iced::Alignment::Center),
+                row![
+                    text("Extra output latency (samples):").width(Length::Fixed(220.0)),
+                    text_input("0", &output_latency)
+                        .on_input(Message::TrackSettingsOutputLatencyChanged)
+                        .width(Length::Fixed(120.0)),
+                ]
+                .spacing(10)
+                .align_y(maolan_widgets::iced::Alignment::Center),
+                row![
+                    button("Apply").on_press(Message::TrackSettingsApply),
+                    button("Cancel")
+                        .on_press(Message::Cancel)
+                        .style(button::secondary),
+                ]
+                .spacing(10),
+            ]
+            .align_x(maolan_widgets::iced::Alignment::Start)
+            .spacing(12),
+        )
+        .style(|_theme| crate::style::app_background())
+        .padding(20)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(maolan_widgets::iced::Alignment::Center)
+        .align_y(maolan_widgets::iced::Alignment::Center)
+        .into()
+    }
+
     pub(super) fn mpe_config_view(
         &self,
         track_name: String,

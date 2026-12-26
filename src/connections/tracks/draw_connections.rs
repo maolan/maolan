@@ -621,6 +621,23 @@ impl Graph {
                         align_x: Horizontal::Center.into(),
                         ..Default::default()
                     });
+                    let unit_button = Self::iodelay_unit_rect(data, bounds);
+                    frame.stroke(
+                        &Path::rectangle(unit_button.position(), unit_button.size()),
+                        canvas::Stroke::default().with_color(edge_panel_border),
+                    );
+                    frame.fill_text(Text {
+                        content: if Self::iodelay_uses_ms(data) {
+                            "Units: ms".into()
+                        } else {
+                            "Units: samples".into()
+                        },
+                        position: Point::new(unit_button.center_x(), unit_button.y + 3.0),
+                        color: Color::WHITE,
+                        size: 12.0.into(),
+                        align_x: Horizontal::Center.into(),
+                        ..Default::default()
+                    });
                     let hover = Hovering::Port {
                         track_idx: IO_DELAY_ID.to_string(),
                         port_idx: 0,

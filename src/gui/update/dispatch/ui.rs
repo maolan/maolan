@@ -476,6 +476,15 @@ impl Maolan {
                     }
                 }
             }
+            Message::ToggleIoDelayUnit => {
+                let mut state = self.state.write().expect("state lock poisoned");
+                if !state.iodelay_section.is_object() {
+                    state.iodelay_section = serde_json::json!({});
+                }
+                let milliseconds = state.iodelay_section["units"].as_str() == Some("ms");
+                state.iodelay_section["units"] = if milliseconds { "samples" } else { "ms" }.into();
+                self.session_ops.engine_dirty = true;
+            }
             Message::AddIoDelayMeasurement => {
                 let (measurement_id, gain) = {
                     let mut state = self.state.write().expect("state lock poisoned");
@@ -688,5 +697,25 @@ mod iodelay_tests {
             serde_json::json!({"x": 300.0, "y": 100.0})
         );
         assert_eq!(state.connections.len(), 1);
+    }
+
+    #[test]
+    fn iodelay_unit_toggle_persists_selection_and_engine_latency_updates_baseline() {
+        let mut app = Maolan::default();
+        let _ = app.handle_ui_message(Message::ToggleIoDelayUnit);
+        assert_eq!(app.state.read().unwrap().iodelay_section["units"], "ms");
+        let _ = app.handle_ui_message(Message::ToggleIoDelayUnit);
+        assert_eq!(
+            app.state.read().unwrap().iodelay_section["units"],
+            "samples"
+        );
+
+        let _ = app.handle_engine_event(&maolan_engine::message::Event::IoDelayEngineLatency {
+            input_frames: 279,
+            output_frames: 280,
+        });
+        let state = app.state.read().unwrap();
+        assert_eq!(state.iodelay_engine_input_latency_frames, 279);
+        assert_eq!(state.iodelay_engine_output_latency_frames, 280);
     }
 }

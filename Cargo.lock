@@ -499,9 +499,9 @@ checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
 
 [[package]]
 name = "async-trait"
-version = "0.1.92"
+version = "0.1.94"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+checksum = "194a8d183835329f39147f88da0e3c5ef20ede9034be0354e340b6fdd8ec539a"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -954,7 +954,7 @@ checksum = "7b8a07831e6b0d9038b116b052b6534bfb96d7a2363c77dcb3a141368bec7b42"
 dependencies = [
  "darling 0.24.1",
  "ident_case",
- "prettyplease 0.3.0",
+ "prettyplease 0.3.1",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
@@ -2556,7 +2556,7 @@ dependencies = [
  "ident_case",
  "inflections",
  "itertools 0.15.0",
- "prettyplease 0.3.0",
+ "prettyplease 0.3.1",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
@@ -5468,9 +5468,9 @@ dependencies = [
 
 [[package]]
 name = "kasuari"
-version = "0.4.14"
+version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82a1d2c63c83d511300a4f78d20b31379a10a8196501907b3a15fa18b6ed8278"
+checksum = "2ce91890d168e4979e31dd7f1f1f413294031d219d4e33ced1a2c6adda76bb92"
 dependencies = [
  "hashbrown 0.17.2",
  "portable-atomic",
@@ -5921,9 +5921,9 @@ dependencies = [
 
 [[package]]
 name = "maolan-engine"
-version = "0.4.43"
+version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b37486df2736a9f25c7a89903d4aba60d7017beffd36aa9089d7fe9174aac48a"
+checksum = "cbb1c885849f5a60d9d4a6bf0ac30fcd89dcea028d6c88b79273e0adcc9b1152"
 dependencies = [
  "alsa",
  "arc-swap",
@@ -5945,7 +5945,7 @@ dependencies = [
  "num_cpus",
  "nvtree",
  "oxideav-aac",
- "oxideav-basic 0.0.13",
+ "oxideav-basic 0.0.14",
  "oxideav-core",
  "oxideav-flac",
  "oxideav-mp3",
@@ -7372,6 +7372,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxideav-basic"
+version = "0.0.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9fb3ae5438c47fe27e5811569a8d0203e4225b88e7d9198a6c74c368fc77af37"
+dependencies = [
+ "oxideav-core",
+]
+
+[[package]]
 name = "oxideav-core"
 version = "0.1.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7384,9 +7393,9 @@ dependencies = [
 
 [[package]]
 name = "oxideav-flac"
-version = "0.0.14"
+version = "0.0.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef52a30fbf939ab9e2645ade589b202e72e211e9e2c150af02b8fb592ab839f7"
+checksum = "de1dd512b35f9ac7818a85f95d3f6823a0cda95d1e35c4b6cdee0bec842dc389"
 dependencies = [
  "oxideav-core",
  "oxideav-id3",
@@ -7413,9 +7422,9 @@ dependencies = [
 
 [[package]]
 name = "oxideav-mp4"
-version = "0.0.12"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c5e0c0963e108f6657f8d553c6002a6d6a1fa933f75e5093554dbc88612a96ff"
+checksum = "7199f452b33ada878031d874c3976289c00dba55630f3e509db2802c7ce8a423"
 dependencies = [
  "aes",
  "cbc",
@@ -7434,9 +7443,9 @@ dependencies = [
 
 [[package]]
 name = "oxideav-vorbis"
-version = "0.0.14"
+version = "0.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d35f45857cc041c2c4944c1c1ba51a9ff82306d396b52e3aa44624ef3a80eb1"
+checksum = "5b31c5530ab56a9973e22f8e52179fe8358feae8b36919f0dc34f49493b43976"
 dependencies = [
  "oxideav-core",
  "oxideav-ogg",
@@ -7956,9 +7965,9 @@ dependencies = [
 
 [[package]]
 name = "prettyplease"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
+checksum = "8028fe432c062400a200c8de24e184a5ef286b7430d4405f5bbf99d03bb1d642"
 dependencies = [
  "proc-macro2",
  "syn 3.0.10",
@@ -7984,9 +7993,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.107"
+version = "1.0.110"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+checksum = "51b647c7a29a78938caa5d94ef85ae5491217d866ab73be4251c8fa21d198376"
 dependencies = [
  "unicode-ident",
 ]

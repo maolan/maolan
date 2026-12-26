@@ -16,6 +16,14 @@ impl Maolan {
             } => {
                 self.info(format!("Measurement {}: play ahead {playback_lead} frames, record back {record_back} frames ({frames} total)", measurement_id + 1));
             }
+            Event::IoDelayEngineLatency {
+                input_frames,
+                output_frames,
+            } => {
+                let mut state = self.state.write().expect("state lock poisoned");
+                state.iodelay_engine_input_latency_frames = *input_frames;
+                state.iodelay_engine_output_latency_frames = *output_frames;
+            }
             Event::IoDelayReport {
                 measurement_id,
                 report,

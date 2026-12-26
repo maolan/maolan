@@ -223,6 +223,10 @@ pub struct Track {
     pub soloed: bool,
     pub is_master: bool,
     #[serde(default)]
+    pub extra_input_latency_samples: usize,
+    #[serde(default)]
+    pub extra_output_latency_samples: usize,
+    #[serde(default)]
     pub mixosc_addr: Option<String>,
     pub input_monitor: Vec<bool>,
     pub disk_monitor: Vec<bool>,
@@ -313,6 +317,8 @@ impl Track {
             phase_inverted: false,
             soloed: false,
             is_master: false,
+            extra_input_latency_samples: 0,
+            extra_output_latency_samples: 0,
             mixosc_addr: None,
             input_monitor: vec![false; audio_ins],
             disk_monitor: vec![true; audio_ins],
@@ -778,6 +784,19 @@ mod tests {
         assert!(data.clips.is_empty());
         assert_eq!(data.ins, 1);
         assert_eq!(data.outs, 1);
+    }
+
+    #[test]
+    fn track_extra_latency_survives_serialization() {
+        let mut track = Track::new("Track".to_string(), 0.0, 1, 1, 0, 0);
+        track.extra_input_latency_samples = 32;
+        track.extra_output_latency_samples = 64;
+
+        let json = serde_json::to_string(&track).unwrap();
+        let restored: Track = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(restored.extra_input_latency_samples, 32);
+        assert_eq!(restored.extra_output_latency_samples, 64);
     }
 
     #[test]

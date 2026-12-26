@@ -28,6 +28,11 @@ pub enum Show {
     TrackColor {
         track_name: String,
     },
+    TrackSettings {
+        track_name: String,
+        input_latency: String,
+        output_latency: String,
+    },
     MpeConfig {
         track_name: String,
     },
