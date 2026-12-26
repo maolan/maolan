@@ -51,6 +51,64 @@ fn iodelay_calibration_button_requires_resolved_report_and_does_not_drag() {
 }
 
 #[test]
+fn iodelay_readout_shows_total_and_extra_latency_in_samples_and_ms() {
+    use maolan_engine::mtdm::{IoDelayReport, IoDelayStatus};
+    let mut data = StateData {
+        hw_sample_rate_hz: 48_000,
+        iodelay_engine_input_latency_frames: 200,
+        iodelay_engine_output_latency_frames: 300,
+        ..Default::default()
+    };
+    data.iodelay_reports.insert(
+        0,
+        IoDelayReport {
+            status: IoDelayStatus::Resolved,
+            delay_frames: 1200.0,
+            error: 0.004,
+            inverted: false,
+            final_report: false,
+        },
+    );
+
+    assert_eq!(
+        Graph::iodelay_readout(&data, 0),
+        "In total: 600.000 samples\nIn extra: 400.000 samples\nOut total: 600.000 samples\nOut extra: 300.000 samples"
+    );
+
+    data.iodelay_section["units"] = "ms".into();
+    assert_eq!(
+        Graph::iodelay_readout(&data, 0),
+        "In total: 12.500 ms\nIn extra: 8.333 ms\nOut total: 12.500 ms\nOut extra: 6.250 ms"
+    );
+
+    data.iodelay_engine_input_latency_frames = 700;
+    assert!(Graph::iodelay_readout(&data, 0).contains("In extra: -2.083 ms"));
+}
+
+#[test]
+fn iodelay_unit_button_toggles_units_without_dragging() {
+    let state = iodelay_state(true);
+    let graph = Graph::new_with_focus(state.clone(), None, None);
+    let bounds = Rectangle::new(Point::ORIGIN, Size::new(800.0, 600.0));
+    let cursor = Graph::iodelay_unit_rect(&state.read().unwrap(), bounds).center();
+
+    let action = graph
+        .update(
+            &mut GraphState::default(),
+            &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            bounds,
+            mouse::Cursor::Available(cursor),
+        )
+        .expect("unit button click");
+
+    assert!(matches!(
+        action_message(action).0,
+        Some(Message::ToggleIoDelayUnit)
+    ));
+    assert!(state.read().unwrap().moving_track.is_none());
+}
+
+#[test]
 fn iodelay_box_rect_sits_left_of_hw_out_panel() {
     let bounds = Rectangle::new(Point::ORIGIN, Size::new(800.0, 600.0));
     let rect = Graph::iodelay_box_rect(&StateData::default(), bounds, false);
@@ -470,12 +528,20 @@ fn dragging_iodelay_moves_its_ports_and_marks_position_changed() {
             Graph::iodelay_box_rect(&data, bounds, true).position(),
             Point::new(300.0, 100.0)
         );
+        let measurement = Graph::iodelay_box_rect(&data, bounds, false);
         assert_eq!(
             Graph::iodelay_port_pos(&data, bounds, true),
-            Point::new(560.0, 300.0)
+            Point::new(measurement.x, measurement.y + measurement.height / 2.0)
         );
+        let generator = Graph::iodelay_box_rect(&data, bounds, true);
         let output = Graph::iodelay_port_pos(&data, bounds, false);
-        assert_eq!(output, Point::new(460.0, 180.0));
+        assert_eq!(
+            output,
+            Point::new(
+                generator.x + generator.width,
+                generator.y + generator.height / 2.0
+            )
+        );
         output
     };
     let (message, _) = press_and_release(&graph, output, Point::new(730.0, 320.0), bounds);

@@ -264,6 +264,28 @@ impl Maolan {
                 });
                 Task::none()
             }
+            Show::TrackSettings { track_name, .. } => {
+                let (input_latency, output_latency) = self
+                    .state
+                    .read()
+                    .expect("state lock poisoned")
+                    .tracks
+                    .iter()
+                    .find(|track| track.name == *track_name)
+                    .map(|track| {
+                        (
+                            track.extra_input_latency_samples.to_string(),
+                            track.extra_output_latency_samples.to_string(),
+                        )
+                    })
+                    .unwrap_or_else(|| ("0".to_string(), "0".to_string()));
+                self.modal = Some(Show::TrackSettings {
+                    track_name: track_name.clone(),
+                    input_latency,
+                    output_latency,
+                });
+                Task::none()
+            }
             Show::MpeConfig { track_name } => {
                 self.modal = Some(Show::MpeConfig {
                     track_name: track_name.clone(),

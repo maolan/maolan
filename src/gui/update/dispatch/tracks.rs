@@ -484,6 +484,40 @@ impl Maolan {
                     return Self::restore_actions_task(actions);
                 }
             }
+            Message::TrackSettingsInputLatencyChanged(ref value) => {
+                if let Some(Show::TrackSettings { input_latency, .. }) = self.modal.as_mut() {
+                    *input_latency = value.clone();
+                }
+            }
+            Message::TrackSettingsOutputLatencyChanged(ref value) => {
+                if let Some(Show::TrackSettings { output_latency, .. }) = self.modal.as_mut() {
+                    *output_latency = value.clone();
+                }
+            }
+            Message::TrackSettingsApply => {
+                let Some(Show::TrackSettings {
+                    track_name,
+                    input_latency,
+                    output_latency,
+                }) = self.modal.clone()
+                else {
+                    return Task::none();
+                };
+                let (Ok(input_samples), Ok(output_samples)) = (
+                    input_latency.trim().parse::<usize>(),
+                    output_latency.trim().parse::<usize>(),
+                ) else {
+                    self.state.write().expect("state lock poisoned").message =
+                        "Extra latency must be a non-negative whole number of samples".to_string();
+                    return Task::none();
+                };
+                self.modal = None;
+                return self.send(Action::TrackSetExtraLatency {
+                    track_name,
+                    input_samples,
+                    output_samples,
+                });
+            }
             Message::TrackRenameShow(ref track_name) => {
                 self.track_rename.open(crate::state::TrackRenameDialog {
                     old_name: track_name.clone(),

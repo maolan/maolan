@@ -463,6 +463,9 @@ impl Maolan {
             | Message::MpeConfigShow { .. }
             | Message::MpeConfigSetZone { .. }
             | Message::MpeConfigSetPitchBendSensitivity { .. }
+            | Message::TrackSettingsInputLatencyChanged(_)
+            | Message::TrackSettingsOutputLatencyChanged(_)
+            | Message::TrackSettingsApply
             | Message::TrackAddReturn(_)
             | Message::TrackAddSend(_)
             | Message::TrackMidiLearnArm { .. }
@@ -621,6 +624,7 @@ impl Maolan {
             | Message::ToggleModulatorsPane
             | Message::ToggleCutIndicator
             | Message::ToggleIoDelay
+            | Message::ToggleIoDelayUnit
             | Message::AddIoDelayMeasurement
             | Message::LogViewAction(_) => return self.handle_ui_message(message),
             Message::PianoZoomXChanged(_)

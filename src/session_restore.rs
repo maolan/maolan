@@ -285,6 +285,22 @@ fn push_track_restore_actions(actions: &mut Vec<Action>, track: &Value) -> Resul
         actions.push(Action::TrackAddAudioOutput(name.clone()));
     }
 
+    let input_samples = track
+        .get("extra_input_latency_samples")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let output_samples = track
+        .get("extra_output_latency_samples")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    if input_samples != 0 || output_samples != 0 {
+        actions.push(Action::TrackSetExtraLatency {
+            track_name: name.clone(),
+            input_samples,
+            output_samples,
+        });
+    }
+
     push_optional_f32(actions, track, "level", |value| {
         Action::TrackLevel(name.clone(), value)
     });

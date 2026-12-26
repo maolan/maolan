@@ -150,6 +150,21 @@ impl Maolan {
                 ) {
                     Self::push_mpe_restore_actions(&name, &mpe_state, restore_actions);
                 }
+                let extra_input_latency_samples = track
+                    .get("extra_input_latency_samples")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let extra_output_latency_samples = track
+                    .get("extra_output_latency_samples")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                if extra_input_latency_samples != 0 || extra_output_latency_samples != 0 {
+                    restore_actions.push(Action::TrackSetExtraLatency {
+                        track_name: name.clone(),
+                        input_samples: extra_input_latency_samples,
+                        output_samples: extra_output_latency_samples,
+                    });
+                }
                 if let Some(value) = track["level"].as_f64()
                     && value.is_finite()
                 {
