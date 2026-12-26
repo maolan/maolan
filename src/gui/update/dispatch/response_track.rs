@@ -244,6 +244,24 @@ impl Maolan {
                 }
                 true
             }
+            Action::TrackSetExtraLatency {
+                track_name,
+                input_samples,
+                output_samples,
+            } => {
+                if let Some(track) = self
+                    .state
+                    .write()
+                    .expect("state lock poisoned")
+                    .tracks
+                    .iter_mut()
+                    .find(|t| t.name == *track_name)
+                {
+                    track.extra_input_latency_samples = *input_samples;
+                    track.extra_output_latency_samples = *output_samples;
+                }
+                true
+            }
             Action::TrackSetMidiLaneChannel {
                 track_name,
                 lane,

@@ -136,8 +136,8 @@ impl Graph {
     pub(super) const TRACK_NODE_WIDTH: f32 = 140.0;
     pub(super) const TRACK_NODE_HEIGHT: f32 = 70.0;
     // Separate canvas boxes for the generator output and measurement input.
-    pub(super) const IO_DELAY_W: f32 = 160.0;
-    pub(super) const IO_DELAY_H: f32 = 160.0;
+    pub(super) const IO_DELAY_W: f32 = 200.0;
+    pub(super) const IO_DELAY_H: f32 = 200.0;
 
     pub(super) fn track_box_size(track: &crate::state::Track) -> maolan_widgets::iced::Size {
         let input_ports = track.audio.ins + track.midi.ins;
@@ -532,6 +532,21 @@ impl Graph {
             .unwrap_or(false)
     }
 
+    pub(super) fn iodelay_uses_ms(data: &StateData) -> bool {
+        data.iodelay_section["units"].as_str() == Some("ms")
+    }
+
+    fn iodelay_format_latency(data: &StateData, frames: f64) -> String {
+        if Self::iodelay_uses_ms(data) {
+            format!(
+                "{:.3} ms",
+                frames * 1000.0 / f64::from(data.hw_sample_rate_hz.max(1))
+            )
+        } else {
+            format!("{frames:.3} samples")
+        }
+    }
+
     pub(super) fn iodelay_readout(data: &StateData, measurement_id: u64) -> String {
         use maolan_engine::mtdm::IoDelayStatus;
         let report = data
@@ -548,15 +563,31 @@ impl Graph {
             Some(report) => match report.status {
                 IoDelayStatus::BelowThreshold => "No return signal".into(),
                 IoDelayStatus::Collecting => "Collecting…".into(),
-                IoDelayStatus::Resolved => format!(
-                    "{:.3} frames\n{:.3} ms\n{:.3} periods{}",
-                    report.delay_frames,
-                    report.delay_frames * 1000.0 / f64::from(data.hw_sample_rate_hz.max(1)),
-                    report.delay_frames / data.oss_period_frames.max(1) as f64,
-                    if report.inverted { " (inverted)" } else { "" },
-                ),
+                IoDelayStatus::Resolved => {
+                    let input_total = report.delay_frames / 2.0;
+                    let output_total = report.delay_frames - input_total;
+                    let input_extra = input_total - data.iodelay_engine_input_latency_frames as f64;
+                    let output_extra =
+                        output_total - data.iodelay_engine_output_latency_frames as f64;
+                    format!(
+                        "In total: {}\nIn extra: {}\nOut total: {}\nOut extra: {}{}",
+                        Self::iodelay_format_latency(data, input_total),
+                        Self::iodelay_format_latency(data, input_extra),
+                        Self::iodelay_format_latency(data, output_total),
+                        Self::iodelay_format_latency(data, output_extra),
+                        if report.inverted { " (inverted)" } else { "" },
+                    )
+                }
             },
         }
+    }
+
+    pub(super) fn iodelay_unit_rect(data: &StateData, bounds: Rectangle) -> Rectangle {
+        let rect = Self::iodelay_box_rect(data, bounds, true);
+        Rectangle::new(
+            Point::new(rect.x + 8.0, rect.y + rect.height - 26.0),
+            maolan_widgets::iced::Size::new(rect.width - 16.0, 22.0),
+        )
     }
 
     pub(super) fn iodelay_calibrate_rect(

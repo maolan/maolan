@@ -225,6 +225,9 @@ impl Graph {
                 });
                 return Some(Action::capture());
             }
+            if Self::iodelay_unit_rect(data, bounds).contains(cursor_position) {
+                return Some(Action::publish(Message::ToggleIoDelayUnit));
+            }
             for measurement_id in Self::iodelay_measurement_ids(data) {
                 let in_pos = Self::iodelay_measurement_port_pos(data, bounds, measurement_id);
                 if cursor_position.distance(in_pos) < 10.0 {

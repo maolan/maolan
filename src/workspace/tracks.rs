@@ -385,6 +385,14 @@ pub(super) fn track_context_menu_overlay(
     )];
 
     items.extend(vec![
+        menu::menu_item(
+            "Settings",
+            Message::Show(Show::TrackSettings {
+                track_name: track_name.clone(),
+                input_latency: String::new(),
+                output_latency: String::new(),
+            }),
+        ),
         menu::menu_item("Rename", Message::TrackRenameShow(track_name.clone())),
         menu::menu_item(
             format!("Automation Mode: {}", track.automation_mode),

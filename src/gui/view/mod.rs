@@ -80,6 +80,15 @@ impl Maolan {
                 Some(Show::TrackColor { ref track_name }) => {
                     self.wrap_with_log_window(self.track_color_view(track_name.clone()))
                 }
+                Some(Show::TrackSettings {
+                    ref track_name,
+                    ref input_latency,
+                    ref output_latency,
+                }) => self.wrap_with_log_window(self.track_settings_view(
+                    track_name.clone(),
+                    input_latency.clone(),
+                    output_latency.clone(),
+                )),
                 Some(Show::MpeConfig { ref track_name }) => {
                     self.wrap_with_log_window(self.mpe_config_view(track_name.clone()))
                 }
