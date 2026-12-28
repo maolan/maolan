@@ -187,6 +187,7 @@ impl AudioClip {
             max_length_samples: frames,
             source_length_samples: frames,
             pitch_correction_source_offset: Some(manifest.source_offset as usize),
+            pitch_correction_detector: maolan_engine::message::PitchCorrectionDetector::Vespa,
             content_kind: maolan_engine::message::PitchContentKind::Vocal,
             layer_manifest: Some(maolan_engine::message::LayeredClipManifest {
                 models: vec![
@@ -283,6 +284,7 @@ fn vespa_pitch_points(
             let midi_pitch = 69.0 + 12.0 * (frequency / 440.0).log2();
             Some(crate::state::PitchCorrectionPoint {
                 layer_id: Some(format!("voice-{}", voice.slot)),
+                note_id: None,
                 start_sample,
                 length_samples: end_sample.saturating_sub(start_sample).max(1),
                 detected_midi_pitch: midi_pitch,

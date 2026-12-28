@@ -380,6 +380,15 @@ fn push_track_restore_actions(actions: &mut Vec<Action>, track: &Value) -> Resul
         folder,
         mixosc_addr,
     });
+    if track.get("pitch_content_kind").is_some() {
+        actions.push(Action::TrackSetContentKind {
+            track_name: name.clone(),
+            content_kind: match track.get("pitch_content_kind").and_then(Value::as_str) {
+                Some("vocal") => maolan_engine::message::PitchContentKind::Vocal,
+                _ => maolan_engine::message::PitchContentKind::Instrument,
+            },
+        });
+    }
     for _ in primary_audio_ins.min(audio_ins)..audio_ins {
         actions.push(Action::TrackAddAudioInput(name.clone()));
     }
@@ -645,6 +654,10 @@ fn push_track_restore_actions(actions: &mut Vec<Action>, track: &Value) -> Resul
                         .and_then(Value::as_str)
                     {
                         Some("neural") => maolan_engine::message::PitchCorrectionDetector::Neural,
+                        Some("basicpitch") => {
+                            maolan_engine::message::PitchCorrectionDetector::BasicPitch
+                        }
+                        Some("vespa") => maolan_engine::message::PitchCorrectionDetector::Vespa,
                         _ => Default::default(),
                     },
                     pitch_correction_mode: match clip
@@ -741,6 +754,10 @@ fn push_track_restore_actions(actions: &mut Vec<Action>, track: &Value) -> Resul
                         .and_then(|v| v.as_str())
                     {
                         Some("neural") => maolan_engine::message::PitchCorrectionDetector::Neural,
+                        Some("basicpitch") => {
+                            maolan_engine::message::PitchCorrectionDetector::BasicPitch
+                        }
+                        Some("vespa") => maolan_engine::message::PitchCorrectionDetector::Vespa,
                         _ => Default::default(),
                     },
                     pitch_correction_mode: match clip
@@ -884,6 +901,7 @@ fn parse_pitch_correction_points(clip: &Value) -> Vec<PitchCorrectionPointData> 
             points
                 .iter()
                 .map(|point| PitchCorrectionPointData {
+                    note_id: point.get("note_id").and_then(Value::as_u64),
                     start_sample: point
                         .get("start_sample")
                         .and_then(Value::as_u64)
@@ -992,6 +1010,8 @@ fn parse_audio_clip_data(clip: &Value) -> Result<AudioClipData, String> {
             .and_then(Value::as_str)
         {
             Some("neural") => maolan_engine::message::PitchCorrectionDetector::Neural,
+            Some("basicpitch") => maolan_engine::message::PitchCorrectionDetector::BasicPitch,
+            Some("vespa") => maolan_engine::message::PitchCorrectionDetector::Vespa,
             _ => Default::default(),
         },
         pitch_correction_mode: match clip.get("pitch_correction_mode").and_then(Value::as_str) {
@@ -1289,6 +1309,7 @@ mod tests {
                 },
                 "tracks": [{
                     "name": "Track 1",
+                    "pitch_content_kind": "vocal",
                     "audio": {"ins": 2, "outs": 2, "clips": []},
                     "midi": {"ins": 1, "outs": 1, "clips": []},
                     "level": 1.5,
@@ -1367,6 +1388,12 @@ mod tests {
             action,
             Action::AddTrack { name, audio_ins, audio_outs, midi_ins, midi_outs, folder, mixosc_addr: None }
             if name == "Track 1" && *audio_ins == 2 && *audio_outs == 2 && *midi_ins == 1 && *midi_outs == 1 && !folder
+        )));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::TrackSetContentKind { track_name, content_kind }
+                if track_name == "Track 1"
+                    && *content_kind == maolan_engine::message::PitchContentKind::Vocal
         )));
         assert!(actions.iter().any(
             |action| matches!(action, Action::OpenMidiInputDevice(device) if device == "dev-in")

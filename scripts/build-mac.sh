@@ -243,6 +243,7 @@ done
 # Documentation
 cp "$SOURCE_DIR/README.md" "$APP_DIR/Contents/Resources/"
 cp "$SOURCE_DIR/LICENSE"   "$APP_DIR/Contents/Resources/"
+cp "$SOURCE_DIR/NOTICE"    "$APP_DIR/Contents/Resources/"
 
 # ---------------------------------------------------------------------------
 # 5. Sign the app bundle

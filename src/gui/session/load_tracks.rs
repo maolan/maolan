@@ -139,6 +139,16 @@ impl Maolan {
                     folder,
                     mixosc_addr,
                 });
+                if track.get("pitch_content_kind").is_some() {
+                    restore_actions.push(Action::TrackSetContentKind {
+                        track_name: name.clone(),
+                        content_kind: match track.get("pitch_content_kind").and_then(Value::as_str)
+                        {
+                            Some("vocal") => maolan_engine::message::PitchContentKind::Vocal,
+                            _ => maolan_engine::message::PitchContentKind::Instrument,
+                        },
+                    });
+                }
                 for _ in primary_audio_ins.min(audio_ins)..audio_ins {
                     restore_actions.push(Action::TrackAddAudioInput(name.clone()));
                 }
@@ -582,6 +592,7 @@ impl Maolan {
                                         .iter()
                                         .map(|point| {
                                             maolan_engine::message::PitchCorrectionPointData {
+                                                note_id: point["note_id"].as_u64(),
                                                 start_sample: point["start_sample"]
                                                     .as_u64()
                                                     .unwrap_or(0)
@@ -619,6 +630,12 @@ impl Maolan {
                             {
                                 Some("neural") => {
                                     maolan_engine::message::PitchCorrectionDetector::Neural
+                                }
+                                Some("basicpitch") => {
+                                    maolan_engine::message::PitchCorrectionDetector::BasicPitch
+                                }
+                                Some("vespa") => {
+                                    maolan_engine::message::PitchCorrectionDetector::Vespa
                                 }
                                 _ => Default::default(),
                             },
@@ -734,6 +751,12 @@ impl Maolan {
                             {
                                 Some("neural") => {
                                     maolan_engine::message::PitchCorrectionDetector::Neural
+                                }
+                                Some("basicpitch") => {
+                                    maolan_engine::message::PitchCorrectionDetector::BasicPitch
+                                }
+                                Some("vespa") => {
+                                    maolan_engine::message::PitchCorrectionDetector::Vespa
                                 }
                                 _ => Default::default(),
                             },

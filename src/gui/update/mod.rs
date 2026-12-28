@@ -71,6 +71,8 @@ use std::{
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedPitchCorrectionPoint {
+    #[serde(default)]
+    note_id: Option<u64>,
     start_sample: usize,
     length_samples: usize,
     detected_midi_pitch: f32,

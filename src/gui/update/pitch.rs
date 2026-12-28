@@ -77,7 +77,11 @@ impl Maolan {
                 frame_likeness: clip
                     .pitch_correction_frame_likeness
                     .unwrap_or(state.pitch_correction_frame_likeness),
-                detector: clip.pitch_correction_detector,
+                detector: if clip.layers.is_empty() {
+                    clip.pitch_correction_detector
+                } else {
+                    maolan_engine::message::PitchCorrectionDetector::Vespa
+                },
             }
         };
         if !clip.layers.is_empty() {
@@ -93,6 +97,9 @@ impl Maolan {
                     request.clip_idx,
                 )),
             });
+        }
+        if request.detector == maolan_engine::message::PitchCorrectionDetector::Vespa {
+            return self.start_vespa_separation(track_idx, clip_idx);
         }
         if !clip.pitch_correction_points.is_empty() {
             self.state.write().expect("state lock poisoned").message =
@@ -208,12 +215,12 @@ impl Maolan {
     ) -> Task<Message> {
         if self.transport.playing {
             self.state.write().expect("state lock poisoned").message =
-                "Vocal separation is unavailable while playing or paused".to_string();
+                "Clip pitch analysis is unavailable while playing or paused".to_string();
             return Task::none();
         }
         let Some(session_root) = self.session_dir.clone() else {
             self.state.write().expect("state lock poisoned").message =
-                "Vocal separation requires an opened/saved session".to_string();
+                "Clip pitch analysis requires an opened/saved session".to_string();
             return Task::none();
         };
         let clip = {
@@ -364,6 +371,8 @@ impl Maolan {
         layered.input_channel = original.input_channel;
         layered.muted = original.muted;
         layered.gain_db = original.gain_db;
+        layered.pitch_correction_mode = original.pitch_correction_mode;
+        layered.content_kind = original.content_kind;
         layered.fade_enabled = original.fade_enabled;
         layered.fade_in_samples = original.fade_in_samples;
         layered.fade_out_samples = original.fade_out_samples;
@@ -415,19 +424,15 @@ impl Maolan {
                 manifest.voices.len()
             );
         }
-        self.send(Action::ApplyGroupedActions(vec![
-            Action::RemoveClip {
-                track_name: request.track_idx.clone(),
-                kind: Kind::Audio,
-                clip_indices: vec![request.clip_idx],
-            },
-            Action::AddGroupedClip {
-                track_name: request.track_idx,
-                kind: Kind::Audio,
-                audio_clip: Some(Box::new(Self::audio_clip_to_data(&layered))),
-                midi_clip: None,
-            },
-        ]))
+        let mode = layered.pitch_correction_mode;
+        let update =
+            self.replace_layered_clip(request.track_idx.clone(), request.clip_idx, layered);
+        if mode == maolan_engine::message::PitchCorrectionMode::Resynth {
+            let render = self.start_resynth_preview_render(request.track_idx, request.clip_idx);
+            Task::batch([update, render])
+        } else {
+            update
+        }
     }
 
     pub(in crate::gui) fn start_clip_stretch_requests(
@@ -490,7 +495,8 @@ impl Maolan {
         let ticks_per_second = 960_u64;
         let sample_rate = sample_rate.max(1) as u64;
         let mut midi_events = Vec::new();
-        let mut layer_channels = std::collections::BTreeMap::<Option<String>, u8>::new();
+        let mut layer_channels =
+            std::collections::BTreeMap::<(Option<String>, Option<u64>), u8>::new();
         let mut next_channel = 1_u8;
 
         for point in points {
@@ -498,7 +504,7 @@ impl Maolan {
                 continue;
             }
             let channel = *layer_channels
-                .entry(point.layer_id.clone())
+                .entry((point.layer_id.clone(), point.note_id))
                 .or_insert_with(|| {
                     let channel = next_channel;
                     next_channel = next_channel.saturating_add(1).min(15);
@@ -526,7 +532,7 @@ impl Maolan {
         for raw in raw_points {
             let Some(base) = points
                 .iter()
-                .filter(|point| point.layer_id == raw.layer_id)
+                .filter(|point| point.layer_id == raw.layer_id && point.note_id == raw.note_id)
                 .filter(|point| {
                     raw.start_sample >= point.start_sample
                         && raw.start_sample
@@ -542,7 +548,7 @@ impl Maolan {
             let semitones = (target - base.target_midi_pitch.round()).clamp(-2.0, 2.0);
             let bend = (8192.0 + semitones * 4096.0).round().clamp(0.0, 16383.0) as u16;
             let channel = *layer_channels
-                .entry(raw.layer_id.clone())
+                .entry((raw.layer_id.clone(), raw.note_id))
                 .or_insert_with(|| {
                     let channel = next_channel;
                     next_channel = next_channel.saturating_add(1).min(15);
@@ -628,6 +634,7 @@ impl Maolan {
                 .iter()
                 .filter(belongs)
                 .map(|point| maolan_engine::message::PitchCorrectionPointData {
+                    note_id: point.note_id,
                     start_sample: point.start_sample,
                     length_samples: point.length_samples,
                     detected_midi_pitch: point.detected_midi_pitch,
@@ -642,7 +649,9 @@ impl Maolan {
             .map(|raw| {
                 let base = points
                     .iter()
-                    .filter(|point| point.layer_id.as_deref() == layer_id)
+                    .filter(|point| {
+                        point.layer_id.as_deref() == layer_id && point.note_id == raw.note_id
+                    })
                     .filter(|point| {
                         raw.start_sample >= point.start_sample
                             && raw.start_sample
@@ -655,6 +664,7 @@ impl Maolan {
                             * vibrato_depth.clamp(0.0, 1.0)
                 });
                 maolan_engine::message::PitchCorrectionPointData {
+                    note_id: raw.note_id,
                     start_sample: raw.start_sample,
                     length_samples: raw.length_samples,
                     detected_midi_pitch: raw.detected_midi_pitch,
@@ -892,38 +902,56 @@ impl Maolan {
         let Some(clip) = clip else {
             return Task::none();
         };
-        if clip.pitch_correction_points.is_empty() {
+        let clip_name = clip.name.clone();
+        let clip_start = clip.start;
+        let mut jobs = Vec::new();
+        if clip.layers.is_empty() {
+            if !clip.pitch_correction_points.is_empty() {
+                jobs.push((None, clip.clone()));
+            }
+        } else {
+            jobs.extend(clip.layers.into_iter().filter_map(|layer| {
+                (!layer.clip.pitch_correction_points.is_empty())
+                    .then_some((Some(layer.id), layer.clip))
+            }));
+        }
+        if jobs.is_empty() {
             return Task::none();
         }
         self.generate.resynth_render_in_progress = true;
-        let source_name = clip
-            .pitch_correction_source_name
-            .clone()
-            .unwrap_or_else(|| clip.name.clone());
-        let source_path = if std::path::Path::new(&source_name).is_absolute() {
-            std::path::PathBuf::from(&source_name)
-        } else {
-            session_root.join(&source_name)
-        };
-        let clip_name = clip.name.clone();
-        let clip_start = clip.start;
-        let offset = clip.pitch_correction_source_offset.unwrap_or(clip.offset);
-        let length = clip.pitch_correction_source_length.unwrap_or(clip.length);
-        let points = clip.pitch_correction_points.clone();
         Task::perform(
             async move {
-                let result = Maolan::render_audio_clip_pitch_correction_with_vocoder(
-                    &source_path,
-                    &session_root,
-                    &clip_name,
-                    offset,
-                    length,
-                    &points,
-                    |_, _| {},
-                )
-                .await
-                .map(|(name, frames, _)| (name, frames))
-                .map_err(|e| e.to_string());
+                let result = async {
+                    let mut previews = Vec::with_capacity(jobs.len());
+                    for (layer_id, clip) in jobs {
+                        let source_name = clip
+                            .pitch_correction_source_name
+                            .clone()
+                            .unwrap_or_else(|| clip.name.clone());
+                        let source_path = if std::path::Path::new(&source_name).is_absolute() {
+                            std::path::PathBuf::from(&source_name)
+                        } else {
+                            session_root.join(&source_name)
+                        };
+                        let offset = clip.pitch_correction_source_offset.unwrap_or(clip.offset);
+                        let length = clip.pitch_correction_source_length.unwrap_or(clip.length);
+                        let (preview_name, frames, _) =
+                            Maolan::render_audio_clip_pitch_correction_with_vocoder(
+                                &source_path,
+                                &session_root,
+                                &clip.name,
+                                offset,
+                                length,
+                                &clip.pitch_correction_points,
+                                |_, _| {},
+                            )
+                            .await
+                            .map_err(|error| error.to_string())?;
+                        previews.push((layer_id, preview_name, frames));
+                    }
+                    Ok::<_, String>(previews)
+                }
+                .await;
                 Message::ClipPitchCorrectionResynthFinished {
                     track_idx,
                     clip_index,

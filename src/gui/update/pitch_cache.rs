@@ -1,5 +1,7 @@
 use super::*;
 
+const BASIC_PITCH_CACHE_VERSION: u8 = 2;
+
 impl Maolan {
     pub(in crate::gui) fn pitch_correction_cache_file_name(
         source_name: &str,
@@ -12,6 +14,9 @@ impl Maolan {
         source_offset.hash(&mut hasher);
         source_length.hash(&mut hasher);
         detector.hash(&mut hasher);
+        if detector == maolan_engine::message::PitchCorrectionDetector::BasicPitch {
+            BASIC_PITCH_CACHE_VERSION.hash(&mut hasher);
+        }
         format!("{:016x}.json", hasher.finish())
     }
 
@@ -93,6 +98,7 @@ impl Maolan {
             .into_iter()
             .map(|point| crate::state::PitchCorrectionPoint {
                 layer_id: None,
+                note_id: point.note_id,
                 start_sample: point.start_sample,
                 length_samples: point.length_samples,
                 detected_midi_pitch: point.detected_midi_pitch,
@@ -101,27 +107,18 @@ impl Maolan {
             })
             .collect();
 
-        let max_gap_samples = raw_points
-            .iter()
-            .map(|point| point.length_samples)
-            .min()
-            .unwrap_or(1)
-            .max(1);
-        let points = Self::merge_adjacent_pitch_fragments(
-            raw_points.clone(),
-            frame_likeness,
-            max_gap_samples,
-        );
-
-        Ok(Some(crate::state::PitchCorrectionData {
+        let mut pitch_correction = crate::state::PitchCorrectionData {
             track_idx: request.track_idx.clone(),
             clip_index: request.clip_idx,
             clip_name: request.clip_name.clone(),
             clip_length_samples: request.source_length.max(1),
             frame_likeness,
             raw_points,
-            points,
-        }))
+            points: Vec::new(),
+        };
+        Self::regroup_pitch_correction_frames(&mut pitch_correction, frame_likeness);
+
+        Ok(Some(pitch_correction))
     }
 
     pub(in crate::gui) fn save_cached_pitch_correction(
@@ -143,6 +140,7 @@ impl Maolan {
             .raw_points
             .iter()
             .map(|point| CachedPitchCorrectionPoint {
+                note_id: point.note_id,
                 start_sample: point.start_sample,
                 length_samples: point.length_samples,
                 detected_midi_pitch: point.detected_midi_pitch,

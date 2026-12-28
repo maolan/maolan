@@ -89,6 +89,15 @@ pub(crate) fn timeline_x_to_sample_f32(x: f32, pixels_per_sample: f32, inset_px:
     }
 }
 
+fn clip_playhead_x(
+    playhead_samples: Option<f64>,
+    clip_start_samples: usize,
+    pixels_per_sample: f32,
+) -> Option<f32> {
+    playhead_samples
+        .map(|sample| ((sample as f32 - clip_start_samples as f32) * pixels_per_sample).max(0.0))
+}
+
 /// Shared horizontal-scroll conversion between the app's scroll state
 /// (timeline samples) and the absolute content offset applied to every
 /// synced scrollable (editor timeline, ruler, tempo). All of them render
@@ -1125,9 +1134,11 @@ impl Workspace {
         let horizontal_beat_pixels = (beat_pixels * horizontal_zoom).max(0.0001);
         let timeline_content_width =
             (clip_length_samples.max(1) as f32 * horizontal_pixels_per_sample).max(1.0);
-        let playhead_x = playhead_samples.map(|sample| {
-            ((sample as f32 - clip_start_samples as f32) * horizontal_pixels_per_sample).max(0.0)
-        });
+        let playhead_x = clip_playhead_x(
+            playhead_samples,
+            clip_start_samples,
+            horizontal_pixels_per_sample,
+        );
         let step_cursor_x = if args.step_recording_active {
             Some(
                 (args.step_recording_cursor_samples as f32 * horizontal_pixels_per_sample).max(0.0),
@@ -1258,6 +1269,7 @@ impl Workspace {
             ..
         } = args;
         let (
+            clip_start_samples,
             clip_length_samples,
             zoom_x,
             tempo,
@@ -1273,6 +1285,18 @@ impl Workspace {
                 .map(|m| (m.sample, m.name.clone()))
                 .collect::<Vec<_>>();
             (
+                state
+                    .pitch_correction
+                    .as_ref()
+                    .and_then(|roll| {
+                        state
+                            .tracks
+                            .iter()
+                            .find(|track| track.name == roll.track_idx)
+                            .and_then(|track| track.audio.clips.get(roll.clip_index))
+                    })
+                    .map(|clip| clip.start)
+                    .unwrap_or(0),
                 state
                     .pitch_correction
                     .as_ref()
@@ -1299,8 +1323,11 @@ impl Workspace {
         let horizontal_beat_pixels = (beat_pixels * horizontal_zoom).max(0.0001);
         let timeline_content_width =
             (clip_length_samples.max(1) as f32 * horizontal_pixels_per_sample).max(1.0);
-        let playhead_x =
-            playhead_samples.map(|sample| (sample as f32 * horizontal_pixels_per_sample).max(0.0));
+        let playhead_x = clip_playhead_x(
+            playhead_samples,
+            clip_start_samples,
+            horizontal_pixels_per_sample,
+        );
         let pitch_correction_content = self
             .pitch_correction
             .view(pixels_per_sample, samples_per_bar, playhead_x)
@@ -1333,7 +1360,7 @@ impl Workspace {
                         selected_tempo_points,
                         selected_time_signature_points,
                         timeline_left_inset_px: 0.0,
-                        clip_start_samples: 0,
+                        clip_start_samples,
                         sample_rate,
                         markers,
                         zoom_target: TimelineZoomTarget::Piano,
@@ -1371,7 +1398,7 @@ impl Workspace {
                         samples_per_bar,
                         content_width: timeline_content_width,
                         timeline_left_inset_px: 0.0,
-                        clip_start_samples: 0,
+                        clip_start_samples,
                         zoom_target: TimelineZoomTarget::Piano,
                     })))
                     .id(Id::new(PIANO_RULER_SCROLL_ID))
@@ -1549,5 +1576,15 @@ mod tests {
         let state = Arc::new(RwLock::new(crate::state::StateData::default()));
         let workspace = Workspace::new(state);
         let _ = &workspace;
+    }
+
+    #[test]
+    fn clip_playhead_is_relative_to_clip_start() {
+        assert_eq!(
+            clip_playhead_x(Some(192_000.0), 96_000, 0.5),
+            Some(48_000.0)
+        );
+        assert_eq!(clip_playhead_x(Some(48_000.0), 96_000, 0.5), Some(0.0));
+        assert_eq!(clip_playhead_x(None, 96_000, 0.5), None);
     }
 }

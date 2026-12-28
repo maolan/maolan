@@ -230,6 +230,25 @@ impl Maolan {
                 }
                 true
             }
+            Action::TrackSetContentKind {
+                track_name,
+                content_kind,
+            } => {
+                if let Some(track) = self
+                    .state
+                    .write()
+                    .expect("state lock poisoned")
+                    .tracks
+                    .iter_mut()
+                    .find(|t| t.name == *track_name)
+                {
+                    track.pitch_content_kind = *content_kind;
+                    for clip in &mut track.audio.clips {
+                        clip.content_kind = *content_kind;
+                    }
+                }
+                true
+            }
             Action::TrackSetColor { track_name, color } => {
                 if let Some(track) = self
                     .state
