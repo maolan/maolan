@@ -268,6 +268,7 @@ impl Maolan {
                     .max(1);
                 Some(PitchCorrectionPoint {
                     layer_id: None,
+                    note_id: None,
                     start_sample: frame.time_samples,
                     length_samples,
                     detected_midi_pitch: clamped,
@@ -278,6 +279,191 @@ impl Maolan {
                 })
             })
             .collect()
+    }
+
+    pub(super) fn refine_basic_pitch_onsets(
+        notes: &[basic_pitch::NoteEvent],
+        onset: &basic_pitch::Posteriorgram,
+    ) -> Vec<basic_pitch::NoteEvent> {
+        const LOOKBACK_FRAMES: usize = 4;
+        const BASELINE_LOOKBACK_FRAMES: usize = 5;
+        const MIN_PROMINENCE: f32 = 0.1;
+        const LEADING_EDGE_RATIO: f32 = 0.2;
+
+        let values = onset.as_slice();
+        let bins = basic_pitch::constants::N_FREQ_BINS_NOTES;
+        let mut groups = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+        for (index, note) in notes.iter().enumerate() {
+            groups.entry(note.start_frame).or_default().push(index);
+        }
+        let mut refined = notes.to_vec();
+        for (start_frame, indices) in groups {
+            let first = start_frame.saturating_sub(LOOKBACK_FRAMES);
+            let baseline_first = start_frame.saturating_sub(BASELINE_LOOKBACK_FRAMES);
+            let leading_edge = indices
+                .iter()
+                .filter_map(|&index| {
+                    let note = &notes[index];
+                    let bin = usize::from(note.pitch)
+                        .checked_sub(usize::from(basic_pitch::constants::MIDI_OFFSET))?;
+                    if bin >= bins || start_frame >= onset.n_frames() {
+                        return None;
+                    }
+                    let activation = |frame: usize| values[frame * bins + bin];
+                    let peak = activation(start_frame);
+                    let baseline = (baseline_first..=start_frame)
+                        .map(activation)
+                        .fold(f32::INFINITY, f32::min);
+                    let prominence = peak - baseline;
+                    if prominence < MIN_PROMINENCE {
+                        return None;
+                    }
+                    let threshold = baseline + prominence * LEADING_EDGE_RATIO;
+                    let mut leading = start_frame;
+                    for frame in (first..start_frame).rev() {
+                        if activation(frame) < threshold {
+                            break;
+                        }
+                        leading = frame;
+                    }
+                    (leading < start_frame).then_some(leading)
+                })
+                .min();
+            if let Some(leading_edge) = leading_edge {
+                let start_s = basic_pitch::notes::frame_to_time(leading_edge);
+                for index in indices {
+                    refined[index].start_s = start_s;
+                }
+            }
+        }
+        refined
+    }
+
+    pub(super) fn basic_pitch_notes_to_pitch_points(
+        notes: &[basic_pitch::NoteEvent],
+        sample_rate: u32,
+        clip_length_samples: usize,
+    ) -> Vec<PitchCorrectionPoint> {
+        let mut points = Vec::new();
+        for (note_index, note) in notes.iter().enumerate() {
+            let note_id = Some(note_index as u64);
+            let clarity = note.amplitude.clamp(0.0, 1.0);
+            let add_point = |start_s: f64,
+                             end_s: f64,
+                             detected_midi_pitch: f32,
+                             points: &mut Vec<PitchCorrectionPoint>| {
+                let start_sample = (start_s.max(0.0) * f64::from(sample_rate)).round() as usize;
+                let end_sample = ((end_s.max(0.0) * f64::from(sample_rate)).round() as usize)
+                    .min(clip_length_samples);
+                if start_sample >= end_sample || !detected_midi_pitch.is_finite() {
+                    return;
+                }
+                let detected_midi_pitch =
+                    detected_midi_pitch.clamp(0.0, f32::from(PITCH_MAX) + 0.999);
+                points.push(PitchCorrectionPoint {
+                    layer_id: None,
+                    note_id,
+                    start_sample,
+                    length_samples: end_sample - start_sample,
+                    detected_midi_pitch,
+                    target_midi_pitch: detected_midi_pitch,
+                    clarity,
+                });
+            };
+
+            if let Some(pitch_bends) = note.pitch_bends.as_ref().filter(|bends| !bends.is_empty()) {
+                for (frame_offset, &bend) in pitch_bends.iter().enumerate() {
+                    let frame = note.start_frame + frame_offset;
+                    let start_s = if frame_offset == 0 {
+                        note.start_s
+                    } else {
+                        basic_pitch::notes::frame_to_time(frame)
+                    };
+                    let end_s = if frame_offset + 1 < pitch_bends.len() {
+                        basic_pitch::notes::frame_to_time(frame + 1)
+                    } else {
+                        note.end_s
+                    };
+                    add_point(
+                        start_s,
+                        end_s,
+                        f32::from(note.pitch) + bend as f32 / 3.0,
+                        &mut points,
+                    );
+                }
+            } else {
+                add_point(note.start_s, note.end_s, f32::from(note.pitch), &mut points);
+            }
+        }
+        points
+    }
+
+    pub(super) fn analyze_audio_clip_basic_pitch(
+        src_path: &Path,
+        clip_name: &str,
+        offset: usize,
+        length: usize,
+        frame_likeness: f32,
+    ) -> io::Result<PitchCorrectionData> {
+        let (samples, channels, sample_rate) = decode_audio_to_f32_interleaved_sync(src_path)?;
+        let channels = channels.max(1);
+        let total_frames = samples.len() / channels;
+        let start_frame = offset.min(total_frames);
+        let segment_frames = length.max(1).min(total_frames.saturating_sub(start_frame));
+        if segment_frames < 256 {
+            return Err(io::Error::other(format!(
+                "Audio clip '{clip_name}' is too short for pitch analysis"
+            )));
+        }
+        let mono = (0..segment_frames)
+            .map(|frame| {
+                let base = (start_frame + frame) * channels;
+                samples[base..base + channels].iter().sum::<f32>() / channels as f32
+            })
+            .collect::<Vec<_>>();
+        let analysis = maolan_pitch::resample::resample_to(
+            &mono,
+            sample_rate,
+            basic_pitch::constants::AUDIO_SAMPLE_RATE,
+        )
+        .map_err(|error| {
+            io::Error::other(format!("Failed to resample for Basic Pitch: {error:#}"))
+        })?;
+        let threads = std::thread::available_parallelism().unwrap_or(std::num::NonZeroUsize::MIN);
+        let transcriber = basic_pitch::BasicPitch::new()
+            .map_err(|error| io::Error::other(format!("Failed to load Basic Pitch: {error}")))?
+            .with_threads(threads);
+        let params = basic_pitch::NoteParams {
+            bend_offset: -1,
+            ..basic_pitch::NoteParams::default()
+        };
+        let transcription = transcriber
+            .transcribe_with(&analysis, &params)
+            .map_err(|error| {
+                io::Error::other(format!("Basic Pitch transcription failed: {error}"))
+            })?;
+        let notes = Self::refine_basic_pitch_onsets(
+            &transcription.notes,
+            &transcription.posteriorgrams.onset,
+        );
+        let raw_points =
+            Self::basic_pitch_notes_to_pitch_points(&notes, sample_rate, segment_frames);
+        if raw_points.is_empty() {
+            return Err(io::Error::other(format!(
+                "No stable notes detected in '{clip_name}'"
+            )));
+        }
+        let mut pitch_correction = PitchCorrectionData {
+            track_idx: String::new(),
+            clip_index: 0,
+            clip_name: clip_name.to_string(),
+            clip_length_samples: segment_frames,
+            frame_likeness,
+            raw_points,
+            points: Vec::new(),
+        };
+        Self::regroup_pitch_correction_frames(&mut pitch_correction, frame_likeness);
+        Ok(pitch_correction)
     }
 
     pub(super) async fn analyze_audio_clip_pitch_correction<F>(
@@ -292,6 +478,26 @@ impl Maolan {
     where
         F: FnMut(f32, Option<String>),
     {
+        if detector == maolan_engine::message::PitchCorrectionDetector::BasicPitch {
+            progress_callback(0.1, Some("Transcribing polyphonic notes".to_string()));
+            let result = tokio::task::spawn_blocking({
+                let src_path = src_path.to_path_buf();
+                let clip_name = clip_name.to_string();
+                move || {
+                    Self::analyze_audio_clip_basic_pitch(
+                        &src_path,
+                        &clip_name,
+                        offset,
+                        length,
+                        frame_likeness,
+                    )
+                }
+            })
+            .await
+            .map_err(|error| io::Error::other(format!("Basic Pitch task failed: {error}")))??;
+            progress_callback(1.0, Some("Transcription complete".to_string()));
+            return Ok(result);
+        }
         let (samples, channels, sample_rate) =
             Self::decode_audio_to_f32_interleaved_with_progress(src_path, |decode_progress| {
                 progress_callback(decode_progress * 0.55, Some("Decoding".to_string()));
@@ -334,6 +540,9 @@ impl Maolan {
         }
         let hop_size = (analysis_size / 4).max(64);
         let detected: Vec<PitchCorrectionPoint> = match detector {
+            maolan_engine::message::PitchCorrectionDetector::BasicPitch => {
+                unreachable!("Basic Pitch analysis returns before frame detection")
+            }
             maolan_engine::message::PitchCorrectionDetector::Neural => {
                 progress_callback(0.60, Some("Loading pitch model".to_string()));
                 let neural = Self::neural_pitch_detector().map_err(io::Error::other)?;
@@ -374,6 +583,7 @@ impl Maolan {
                         if midi_pitch.is_finite() {
                             detected.push(PitchCorrectionPoint {
                                 layer_id: None,
+                                note_id: None,
                                 start_sample: cursor,
                                 length_samples: hop_size
                                     .min(mono.len().saturating_sub(cursor))
@@ -436,11 +646,13 @@ impl Maolan {
             .unwrap_or(1)
             .max(1);
         pitch_correction.frame_likeness = clamped;
-        let mut groups =
-            std::collections::BTreeMap::<Option<String>, Vec<PitchCorrectionPoint>>::new();
+        let mut groups = std::collections::BTreeMap::<
+            (Option<String>, Option<u64>),
+            Vec<PitchCorrectionPoint>,
+        >::new();
         for point in &pitch_correction.raw_points {
             groups
-                .entry(point.layer_id.clone())
+                .entry((point.layer_id.clone(), point.note_id))
                 .or_default()
                 .push(point.clone());
         }

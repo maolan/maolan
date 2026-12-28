@@ -69,7 +69,7 @@ fn vespa_messages_reach_clip_handler() {
         anchor: Default::default(),
     });
 
-    let _ = app.update(crate::message::Message::ClipSeparateVespa {
+    let _ = app.update(crate::message::Message::ClipOpenPitchCorrection {
         track_idx: "missing".to_string(),
         clip_idx: 0,
     });
@@ -246,6 +246,7 @@ fn current_pitch_correction_action_uses_editor_state_immediately() {
             raw_points: vec![],
             points: vec![PitchCorrectionPoint {
                 layer_id: None,
+                note_id: None,
                 start_sample: 64,
                 length_samples: 128,
                 detected_midi_pitch: 60.25,
@@ -957,6 +958,93 @@ fn complete_pending_save_uses_original_folder_track_name() {
 }
 
 #[test]
+fn basic_pitch_onsets_move_to_shared_leading_edge() {
+    let make_note = |pitch: u8| basic_pitch::NoteEvent {
+        start_frame: 5,
+        end_frame: 7,
+        start_s: basic_pitch::notes::frame_to_time(5),
+        end_s: basic_pitch::notes::frame_to_time(7),
+        pitch,
+        amplitude: 0.9,
+        pitch_bends: Some(vec![0, 0]),
+    };
+    let mut ambiguous = make_note(48);
+    ambiguous.start_frame = 6;
+    ambiguous.end_frame = 8;
+    ambiguous.start_s = basic_pitch::notes::frame_to_time(6);
+    ambiguous.end_s = basic_pitch::notes::frame_to_time(8);
+    let notes = vec![make_note(36), make_note(43), ambiguous];
+    let mut onset = basic_pitch::Posteriorgram::zeros(9, 88);
+    for (pitch, activations) in [
+        (36_u8, [0.2, 0.2, 0.2, 0.4, 0.5, 0.8, 0.8]),
+        (43, [0.4, 0.4, 0.42, 0.46, 0.55, 0.75, 0.75]),
+        (48, [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]),
+    ] {
+        for (frame, activation) in activations.into_iter().enumerate() {
+            onset.as_mut_slice()[frame * 88 + usize::from(pitch) - 21] = activation;
+        }
+    }
+
+    let refined = Maolan::refine_basic_pitch_onsets(&notes, &onset);
+    assert_eq!(refined[0].start_s, basic_pitch::notes::frame_to_time(3));
+    assert_eq!(refined[1].start_s, basic_pitch::notes::frame_to_time(3));
+    assert_eq!(refined[2].start_s, basic_pitch::notes::frame_to_time(6));
+    assert_eq!(refined[0].start_frame, 5);
+
+    let points = Maolan::basic_pitch_notes_to_pitch_points(&refined, 22_050, 22_050);
+    let expected_start = (basic_pitch::notes::frame_to_time(3) * 22_050.0).round() as usize;
+    assert_eq!(points[0].start_sample, expected_start);
+    assert_eq!(points[2].start_sample, expected_start);
+    assert!(points[0].length_samples > 256);
+}
+
+#[test]
+fn basic_pitch_chord_frames_remain_separate_notes() {
+    let notes = [36, 43, 48]
+        .into_iter()
+        .map(|pitch| basic_pitch::NoteEvent {
+            start_frame: 0,
+            end_frame: 3,
+            start_s: 0.0,
+            end_s: basic_pitch::notes::frame_to_time(3),
+            pitch,
+            amplitude: 0.9,
+            pitch_bends: Some(vec![0, 3, -3]),
+        })
+        .collect::<Vec<_>>();
+    let raw_points = Maolan::basic_pitch_notes_to_pitch_points(&notes, 48_000, 48_000);
+    assert_eq!(raw_points.len(), 9);
+
+    let mut data = crate::state::PitchCorrectionData {
+        track_idx: "guitar".to_string(),
+        clip_index: 0,
+        clip_name: "chord.wav".to_string(),
+        clip_length_samples: 48_000,
+        frame_likeness: 1.0,
+        raw_points,
+        points: Vec::new(),
+    };
+    Maolan::regroup_pitch_correction_frames(&mut data, 1.0);
+
+    assert_eq!(data.points.len(), 3);
+    let mut pitches = data
+        .points
+        .iter()
+        .map(|point| point.detected_midi_pitch.round() as u8)
+        .collect::<Vec<_>>();
+    pitches.sort_unstable();
+    assert_eq!(pitches, vec![36, 43, 48]);
+    assert_eq!(
+        data.points
+            .iter()
+            .map(|point| point.note_id)
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        3
+    );
+}
+
+#[test]
 fn pitch_correction_midi_export_writes_note_events() {
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -965,6 +1053,7 @@ fn pitch_correction_midi_export_writes_note_events() {
     let path = std::env::temp_dir().join(format!("maolan_pitch_export_{unique}.mid"));
     let points = vec![PitchCorrectionPoint {
         layer_id: None,
+        note_id: None,
         start_sample: 0,
         length_samples: 48_000,
         detected_midi_pitch: 60.2,
@@ -1005,6 +1094,7 @@ fn pitch_correction_midi_export_writes_contour_pitch_bend() {
     let path = std::env::temp_dir().join(format!("maolan_pitch_bend_{unique}.mid"));
     let points = vec![PitchCorrectionPoint {
         layer_id: None,
+        note_id: None,
         start_sample: 0,
         length_samples: 48_000,
         detected_midi_pitch: 60.2,
@@ -1038,4 +1128,304 @@ fn pitch_correction_midi_export_writes_contour_pitch_bend() {
         .collect::<Vec<_>>();
     assert_eq!(bends, vec![0, 410]);
     let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn content_kind_switch_updates_track_and_reselects_ai_detector() {
+    let mut app = app_with_layered_clip();
+    {
+        let mut state = app.state.write().expect("state lock poisoned");
+        let track = &mut state.tracks[0];
+        track.pitch_content_kind = maolan_engine::message::PitchContentKind::Instrument;
+        let clip = &mut track.audio.clips[0];
+        clip.layers.clear();
+        clip.layer_manifest = None;
+        clip.content_kind = maolan_engine::message::PitchContentKind::Instrument;
+        clip.pitch_correction_detector =
+            maolan_engine::message::PitchCorrectionDetector::BasicPitch;
+        track.audio.clips.push(AudioClip {
+            name: "audio/second.wav".to_string(),
+            content_kind: maolan_engine::message::PitchContentKind::Instrument,
+            ..AudioClip::default()
+        });
+    }
+
+    let _ = app.update(crate::message::Message::PitchCorrectionContentKindChanged(
+        maolan_engine::message::PitchContentKind::Vocal,
+    ));
+
+    let state = app.state.read().expect("state lock poisoned");
+    let track = &state.tracks[0];
+    assert_eq!(
+        track.pitch_content_kind,
+        maolan_engine::message::PitchContentKind::Vocal
+    );
+    assert!(
+        track
+            .audio
+            .clips
+            .iter()
+            .all(|clip| clip.content_kind == maolan_engine::message::PitchContentKind::Vocal)
+    );
+    assert_eq!(
+        track.audio.clips[0].pitch_correction_detector,
+        maolan_engine::message::PitchCorrectionDetector::Neural
+    );
+}
+
+#[test]
+fn content_kind_response_updates_track_and_all_audio_clips() {
+    let mut app = app_with_layered_clip();
+    app.state.write().expect("state lock poisoned").tracks[0]
+        .audio
+        .clips
+        .push(AudioClip {
+            name: "audio/second.wav".to_string(),
+            ..AudioClip::default()
+        });
+
+    let _ = app.update(crate::message::Message::Response(Ok(
+        Action::TrackSetContentKind {
+            track_name: "track".to_string(),
+            content_kind: maolan_engine::message::PitchContentKind::Instrument,
+        },
+    )));
+
+    let state = app.state.read().expect("state lock poisoned");
+    let track = &state.tracks[0];
+    assert_eq!(
+        track.pitch_content_kind,
+        maolan_engine::message::PitchContentKind::Instrument
+    );
+    assert!(
+        track
+            .audio
+            .clips
+            .iter()
+            .all(|clip| clip.content_kind == maolan_engine::message::PitchContentKind::Instrument)
+    );
+}
+
+#[test]
+fn instrument_ai_detector_uses_basic_pitch() {
+    let mut app = app_with_layered_clip();
+    {
+        let mut state = app.state.write().expect("state lock poisoned");
+        let clip = &mut state.tracks[0].audio.clips[0];
+        clip.layers.clear();
+        clip.layer_manifest = None;
+        clip.content_kind = maolan_engine::message::PitchContentKind::Instrument;
+        clip.pitch_correction_detector = maolan_engine::message::PitchCorrectionDetector::Classic;
+    }
+
+    let _ = app.update(crate::message::Message::PitchCorrectionDetectorChanged(
+        maolan_engine::message::PitchCorrectionDetector::Neural,
+    ));
+
+    let state = app.state.read().expect("state lock poisoned");
+    assert_eq!(
+        state.tracks[0].audio.clips[0].pitch_correction_detector,
+        maolan_engine::message::PitchCorrectionDetector::BasicPitch
+    );
+}
+
+#[test]
+fn leaving_choir_detector_detaches_singer_layers() {
+    let mut app = app_with_layered_clip();
+
+    let _ = app.update(crate::message::Message::PitchCorrectionDetectorChanged(
+        maolan_engine::message::PitchCorrectionDetector::Classic,
+    ));
+
+    let state = app.state.read().expect("state lock poisoned");
+    let clip = &state.tracks[0].audio.clips[0];
+    assert!(clip.layers.is_empty());
+    assert!(clip.layer_manifest.is_none());
+    assert_eq!(
+        clip.pitch_correction_detector,
+        maolan_engine::message::PitchCorrectionDetector::Classic
+    );
+}
+
+#[test]
+fn choir_to_ai_preserves_instrument_pitch_detection() {
+    let mut app = Maolan::default();
+    let mut track = Track::new("track".to_string(), 1.0, 1, 1, 0, 0);
+    track.audio.clips.push(AudioClip {
+        id: "source-id".to_string(),
+        name: "audio/source.wav".to_string(),
+        length: 48_000,
+        content_kind: maolan_engine::message::PitchContentKind::Instrument,
+        ..AudioClip::default()
+    });
+    app.state
+        .write()
+        .expect("state lock poisoned")
+        .tracks
+        .push(track);
+
+    let _ = app.finish_vespa_separation(
+        crate::message::ClipVespaSeparationRequest {
+            track_idx: "track".to_string(),
+            clip_idx: 0,
+            clip_name: "audio/source.wav".to_string(),
+            start: 0,
+        },
+        Ok((
+            sample_vespa_manifest(),
+            std::path::PathBuf::from("/tmp/choir"),
+        )),
+    );
+    let _ = app.update(crate::message::Message::PitchCorrectionDetectorChanged(
+        maolan_engine::message::PitchCorrectionDetector::Neural,
+    ));
+
+    let state = app.state.read().expect("state lock poisoned");
+    let clip = &state.tracks[0].audio.clips[0];
+    assert!(clip.layers.is_empty());
+    assert_eq!(
+        clip.content_kind,
+        maolan_engine::message::PitchContentKind::Instrument
+    );
+    assert_eq!(
+        clip.pitch_correction_detector,
+        maolan_engine::message::PitchCorrectionDetector::BasicPitch
+    );
+}
+
+#[test]
+fn layered_resynth_result_is_saved_on_singer_layer() {
+    let mut app = app_with_layered_clip();
+
+    let _ = app.update(
+        crate::message::Message::ClipPitchCorrectionResynthFinished {
+            track_idx: "track".to_string(),
+            clip_index: 0,
+            clip_name: "choir.wav".to_string(),
+            clip_start: 0,
+            result: Ok(vec![(
+                Some("voice-0".to_string()),
+                "pitch/voice-0.wav".to_string(),
+                48_000,
+            )]),
+        },
+    );
+
+    let state = app.state.read().expect("state lock poisoned");
+    let clip = &state.tracks[0].audio.clips[0];
+    assert_eq!(
+        clip.pitch_correction_detector,
+        maolan_engine::message::PitchCorrectionDetector::Vespa
+    );
+    assert!(clip.pitch_correction_preview_name.is_none());
+    assert_eq!(
+        clip.layers[0].clip.pitch_correction_preview_name.as_deref(),
+        Some("pitch/voice-0.wav")
+    );
+    assert!(clip.layers[1].clip.pitch_correction_preview_name.is_none());
+}
+
+#[test]
+fn shift_corrector_clears_all_layer_previews() {
+    let mut app = app_with_layered_clip();
+    {
+        let mut state = app.state.write().expect("state lock poisoned");
+        state.pitch_correction_mode = maolan_engine::message::PitchCorrectionMode::Resynth;
+        let clip = &mut state.tracks[0].audio.clips[0];
+        clip.pitch_correction_mode = maolan_engine::message::PitchCorrectionMode::Resynth;
+        clip.pitch_correction_preview_name = Some("pitch/parent.wav".to_string());
+        clip.layers[0].clip.pitch_correction_preview_name = Some("pitch/voice.wav".to_string());
+    }
+
+    let _ = app.update(crate::message::Message::PitchCorrectionModeChanged(
+        maolan_engine::message::PitchCorrectionMode::Shift,
+    ));
+
+    let state = app.state.read().expect("state lock poisoned");
+    let clip = &state.tracks[0].audio.clips[0];
+    assert_eq!(
+        clip.pitch_correction_mode,
+        maolan_engine::message::PitchCorrectionMode::Shift
+    );
+    assert!(clip.pitch_correction_preview_name.is_none());
+    assert!(
+        clip.layers
+            .iter()
+            .all(|layer| layer.clip.pitch_correction_preview_name.is_none())
+    );
+}
+
+#[test]
+fn pitch_correction_choices_round_trip_through_clip_data() {
+    for detector in [
+        maolan_engine::message::PitchCorrectionDetector::Classic,
+        maolan_engine::message::PitchCorrectionDetector::Neural,
+        maolan_engine::message::PitchCorrectionDetector::BasicPitch,
+        maolan_engine::message::PitchCorrectionDetector::Vespa,
+    ] {
+        let clip = AudioClip {
+            name: "clip.wav".to_string(),
+            length: 48_000,
+            pitch_correction_detector: detector,
+            pitch_correction_mode: maolan_engine::message::PitchCorrectionMode::Resynth,
+            ..AudioClip::default()
+        };
+        let data = Maolan::audio_clip_to_data(&clip);
+        let json = serde_json::to_string(&data).expect("serialize clip");
+        let data: maolan_engine::message::AudioClipData =
+            serde_json::from_str(&json).expect("deserialize clip");
+        let restored = Maolan::audio_clip_from_data(&data, 48_000, 48_000);
+
+        assert_eq!(restored.pitch_correction_detector, detector);
+        assert_eq!(
+            restored.pitch_correction_mode,
+            maolan_engine::message::PitchCorrectionMode::Resynth
+        );
+    }
+}
+
+#[test]
+fn finishing_choir_with_ai_corrector_starts_layered_render() {
+    let mut app = Maolan {
+        session_dir: Some(std::path::PathBuf::new()),
+        ..Maolan::default()
+    };
+    let mut track = Track::new("track".to_string(), 1.0, 1, 1, 0, 0);
+    track.audio.clips.push(AudioClip {
+        id: "source-id".to_string(),
+        name: "audio/source.wav".to_string(),
+        length: 48_000,
+        pitch_correction_mode: maolan_engine::message::PitchCorrectionMode::Resynth,
+        ..AudioClip::default()
+    });
+    app.state
+        .write()
+        .expect("state lock poisoned")
+        .tracks
+        .push(track);
+
+    let _ = app.finish_vespa_separation(
+        crate::message::ClipVespaSeparationRequest {
+            track_idx: "track".to_string(),
+            clip_idx: 0,
+            clip_name: "audio/source.wav".to_string(),
+            start: 0,
+        },
+        Ok((
+            sample_vespa_manifest(),
+            std::path::PathBuf::from("/tmp/choir"),
+        )),
+    );
+
+    assert!(app.generate.resynth_render_in_progress);
+    let state = app.state.read().expect("state lock poisoned");
+    let clip = &state.tracks[0].audio.clips[0];
+    assert_eq!(
+        clip.pitch_correction_mode,
+        maolan_engine::message::PitchCorrectionMode::Resynth
+    );
+    assert_eq!(
+        clip.pitch_correction_detector,
+        maolan_engine::message::PitchCorrectionDetector::Vespa
+    );
 }

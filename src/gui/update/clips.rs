@@ -194,6 +194,7 @@ impl Maolan {
                 .pitch_correction_points
                 .iter()
                 .map(|point| maolan_engine::message::PitchCorrectionPointData {
+                    note_id: point.note_id,
                     start_sample: point.start_sample,
                     length_samples: point.length_samples,
                     detected_midi_pitch: point.detected_midi_pitch,
@@ -291,6 +292,7 @@ impl Maolan {
                 .iter()
                 .map(|point| crate::state::PitchCorrectionPoint {
                     layer_id: None,
+                    note_id: point.note_id,
                     start_sample: point.start_sample,
                     length_samples: point.length_samples,
                     detected_midi_pitch: point.detected_midi_pitch,
@@ -456,6 +458,7 @@ impl Maolan {
                     .pitch_correction_points
                     .iter()
                     .map(|point| maolan_engine::message::PitchCorrectionPointData {
+                        note_id: point.note_id,
                         start_sample: point.start_sample,
                         length_samples: point.length_samples,
                         detected_midi_pitch: point.detected_midi_pitch,

@@ -533,12 +533,6 @@ impl Maolan {
             } => {
                 return self.open_clip_pitch_correction(track_idx.clone(), clip_idx);
             }
-            Message::ClipSeparateVespa {
-                ref track_idx,
-                clip_idx,
-            } => {
-                return self.start_vespa_separation(track_idx.clone(), clip_idx);
-            }
             Message::ClipVespaSeparationFinished { request, result } => {
                 return self.finish_vespa_separation(request, result);
             }

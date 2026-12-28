@@ -1,13 +1,33 @@
 use crate::message::Message;
 use crate::state::State;
 use maolan_widgets::app::message::AppMessage;
-use maolan_widgets::app::options::{PitchCorrectionDetector, PitchCorrectionMode};
+use maolan_widgets::app::options::{
+    PitchContentKind, PitchCorrectionDetector, PitchCorrectionMode,
+};
 use maolan_widgets::app::state::*;
 
 pub use maolan_widgets::app::{midi_edit, pitch_correction};
 
 #[derive(Clone)]
 pub struct AppStateHandle(pub State);
+
+fn content_kind_from_engine(
+    content_kind: maolan_engine::message::PitchContentKind,
+) -> PitchContentKind {
+    match content_kind {
+        maolan_engine::message::PitchContentKind::Instrument => PitchContentKind::Instrument,
+        maolan_engine::message::PitchContentKind::Vocal => PitchContentKind::Vocal,
+    }
+}
+
+fn content_kind_to_engine(
+    content_kind: PitchContentKind,
+) -> maolan_engine::message::PitchContentKind {
+    match content_kind {
+        PitchContentKind::Instrument => maolan_engine::message::PitchContentKind::Instrument,
+        PitchContentKind::Vocal => maolan_engine::message::PitchContentKind::Vocal,
+    }
+}
 
 fn detector_from_engine(
     detector: maolan_engine::message::PitchCorrectionDetector,
@@ -16,6 +36,9 @@ fn detector_from_engine(
         maolan_engine::message::PitchCorrectionDetector::Neural => PitchCorrectionDetector::Neural,
         maolan_engine::message::PitchCorrectionDetector::Classic => {
             PitchCorrectionDetector::Classic
+        }
+        maolan_engine::message::PitchCorrectionDetector::BasicPitch => {
+            PitchCorrectionDetector::Neural
         }
         maolan_engine::message::PitchCorrectionDetector::Vespa => PitchCorrectionDetector::Vespa,
     }
@@ -171,6 +194,18 @@ impl AppState for AppStateHandle {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        let content_kind = state
+            .pitch_correction
+            .as_ref()
+            .and_then(|pitch| {
+                state
+                    .tracks
+                    .iter()
+                    .find(|track| track.name == pitch.track_idx)
+                    .and_then(|track| track.audio.clips.get(pitch.clip_index))
+            })
+            .map(|clip| clip.content_kind)
+            .unwrap_or_default();
         PitchCorrectionSnapshot {
             zoom_x: state.piano_zoom_x,
             zoom_y: state.piano_zoom_y,
@@ -184,6 +219,7 @@ impl AppState for AppStateHandle {
             inertia_ms: state.pitch_correction_inertia_ms,
             formant_compensation: state.pitch_correction_formant_compensation,
             vibrato_depth: state.pitch_correction_vibrato_depth,
+            content_kind: content_kind_from_engine(content_kind),
             detector: detector_from_engine(state.pitch_correction_detector),
             mode: mode_from_engine(state.pitch_correction_mode),
             layers,
@@ -270,6 +306,9 @@ impl From<AppMessage> for Message {
             }
             AppMessage::PitchCorrectionFormantCompensationChanged(field0) => {
                 Message::PitchCorrectionFormantCompensationChanged(field0)
+            }
+            AppMessage::PitchCorrectionContentKindChanged(field0) => {
+                Message::PitchCorrectionContentKindChanged(content_kind_to_engine(field0))
             }
             AppMessage::PitchCorrectionDetectorChanged(field0) => {
                 Message::PitchCorrectionDetectorChanged(detector_to_engine(field0))

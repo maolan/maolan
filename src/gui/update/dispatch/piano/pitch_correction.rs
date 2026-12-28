@@ -22,6 +22,7 @@ impl Maolan {
                 | Message::PitchCorrectionFrameLikenessChanged(..)
                 | Message::PitchCorrectionInertiaChanged(..)
                 | Message::PitchCorrectionFormantCompensationChanged(..)
+                | Message::PitchCorrectionContentKindChanged(..)
                 | Message::PitchCorrectionDetectorChanged(..)
                 | Message::PitchCorrectionModeChanged(..)
                 | Message::ClipPitchCorrectionResynthFinished { .. }
@@ -340,6 +341,7 @@ impl Maolan {
                 let new_id = format!("{source_id}-harmony-{}", harmony_count + 1);
                 let point = crate::state::PitchCorrectionPoint {
                     layer_id: Some(new_id.clone()),
+                    note_id: None,
                     start_sample,
                     length_samples: donor.length_samples,
                     detected_midi_pitch: target_pitch,
@@ -577,6 +579,60 @@ impl Maolan {
                     .pitch_correction_formant_compensation = enabled;
                 return self.sync_pitch_correction_realtime();
             }
+            Message::PitchCorrectionContentKindChanged(content_kind) => {
+                let target = {
+                    let state = self.state.read().expect("state lock poisoned");
+                    state
+                        .pitch_correction
+                        .as_ref()
+                        .map(|pc| (pc.track_idx.clone(), pc.clip_index))
+                };
+                let Some((track_idx, clip_idx)) = target else {
+                    return Task::none();
+                };
+                let current_detector = {
+                    let mut state = self.state.write().expect("state lock poisoned");
+                    let Some(track) = state.tracks.iter_mut().find(|t| t.name == track_idx) else {
+                        return Task::none();
+                    };
+                    let changed = track.pitch_content_kind != content_kind
+                        || track
+                            .audio
+                            .clips
+                            .iter()
+                            .any(|clip| clip.content_kind != content_kind);
+                    if !changed {
+                        return Task::none();
+                    }
+                    track.pitch_content_kind = content_kind;
+                    for clip in &mut track.audio.clips {
+                        clip.content_kind = content_kind;
+                    }
+                    track
+                        .audio
+                        .clips
+                        .get(clip_idx)
+                        .map(|clip| clip.pitch_correction_detector)
+                };
+                let Some(current_detector) = current_detector else {
+                    return Task::none();
+                };
+                let content_task = self.send(Action::TrackSetContentKind {
+                    track_name: track_idx,
+                    content_kind,
+                });
+                if matches!(
+                    current_detector,
+                    maolan_engine::message::PitchCorrectionDetector::Neural
+                        | maolan_engine::message::PitchCorrectionDetector::BasicPitch
+                ) {
+                    let detector_task = self.update(Message::PitchCorrectionDetectorChanged(
+                        maolan_engine::message::PitchCorrectionDetector::Neural,
+                    ));
+                    return Task::batch([content_task, detector_task]);
+                }
+                return content_task;
+            }
             Message::PitchCorrectionDetectorChanged(detector) => {
                 self.state
                     .write()
@@ -602,11 +658,35 @@ impl Maolan {
                     else {
                         return Task::none();
                     };
+                    let current_detector = if clip.layers.is_empty() {
+                        clip.pitch_correction_detector
+                    } else {
+                        maolan_engine::message::PitchCorrectionDetector::Vespa
+                    };
+                    let detector = if detector
+                        == maolan_engine::message::PitchCorrectionDetector::Neural
+                        && clip.content_kind == maolan_engine::message::PitchContentKind::Instrument
+                    {
+                        maolan_engine::message::PitchCorrectionDetector::BasicPitch
+                    } else {
+                        detector
+                    };
+                    if current_detector == detector {
+                        drop(state);
+                        return self.open_clip_pitch_correction(track_idx, clip_idx);
+                    }
+                    let removed_layers = !clip.layers.is_empty();
+                    if removed_layers {
+                        clip.layers.clear();
+                        clip.layer_manifest = None;
+                    }
                     clip.pitch_correction_detector = detector;
-                    // Force re-analysis with the new detector and drop any
-                    // preview rendered from the old detector's points.
                     clip.pitch_correction_points.clear();
                     clip.pitch_correction_preview_name = None;
+                    if removed_layers {
+                        state.pitch_correction_active_layers = None;
+                        state.pitch_correction_primary_layer = None;
+                    }
                 }
                 return self.open_clip_pitch_correction(track_idx, clip_idx);
             }
@@ -635,11 +715,17 @@ impl Maolan {
                     else {
                         return Task::none();
                     };
+                    if clip.pitch_correction_mode == mode {
+                        return Task::none();
+                    }
                     clip.pitch_correction_mode = mode;
                     if mode == maolan_engine::message::PitchCorrectionMode::Shift {
-                        // Back to live shifting: drop the resynthesis preview
-                        // so the engine applies the points in realtime.
+                        // Back to live shifting: drop resynthesis previews so
+                        // the engine applies the points in realtime.
                         clip.pitch_correction_preview_name = None;
+                        for layer in &mut clip.layers {
+                            layer.clip.pitch_correction_preview_name = None;
+                        }
                     }
                 }
                 // Resynth mode re-renders through sync_pitch_correction_realtime.
@@ -669,7 +755,7 @@ impl Maolan {
                     return Task::none();
                 }
                 match result {
-                    Ok((preview_name, _)) => {
+                    Ok(previews) => {
                         self.state.write().expect("state lock poisoned").message =
                             format!("Resynthesized preview ready for '{clip_name}'");
                         if let Some(clip) = self
@@ -681,7 +767,18 @@ impl Maolan {
                             .find(|t| t.name == track_idx)
                             .and_then(|t| t.audio.clips.get_mut(clip_index))
                         {
-                            clip.pitch_correction_preview_name = Some(preview_name);
+                            for (layer_id, preview_name, _) in previews {
+                                if let Some(layer_id) = layer_id {
+                                    if let Some(layer) =
+                                        clip.layers.iter_mut().find(|layer| layer.id == layer_id)
+                                    {
+                                        layer.clip.pitch_correction_preview_name =
+                                            Some(preview_name);
+                                    }
+                                } else {
+                                    clip.pitch_correction_preview_name = Some(preview_name);
+                                }
+                            }
                         }
                         // Push the preview to the engine directly (sync would
                         // treat the fresh preview as stale and re-render).

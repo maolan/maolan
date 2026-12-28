@@ -424,6 +424,7 @@ pub enum Message {
     PitchCorrectionFrameLikenessChanged(f32),
     PitchCorrectionInertiaChanged(u16),
     PitchCorrectionFormantCompensationChanged(bool),
+    PitchCorrectionContentKindChanged(maolan_engine::message::PitchContentKind),
     PitchCorrectionDetectorChanged(maolan_engine::message::PitchCorrectionDetector),
     PitchCorrectionModeChanged(maolan_engine::message::PitchCorrectionMode),
     ClipPitchCorrectionResynthFinished {
@@ -431,7 +432,7 @@ pub enum Message {
         clip_index: usize,
         clip_name: String,
         clip_start: usize,
-        result: Result<(String, usize), String>,
+        result: Result<Vec<(Option<String>, String, usize)>, String>,
     },
     PianoNoteResizeStart { note_index: usize, position: Point, resize_start: bool, },
     PianoNoteResizeDrag { position: Point, },
@@ -598,7 +599,6 @@ pub enum Message {
     UngroupClip { track_idx: String, clip_idx: usize, kind: Kind, },
     ClipStretchFinished { results: Vec<ClipStretchResult>, },
     ClipOpenPitchCorrection { track_idx: String, clip_idx: usize, },
-    ClipSeparateVespa { track_idx: String, clip_idx: usize, },
     ClipVespaSeparationFinished {
         request: ClipVespaSeparationRequest,
         result: Result<(maolan_vespa::SeparationManifest, PathBuf), String>,

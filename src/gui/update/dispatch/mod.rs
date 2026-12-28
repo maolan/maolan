@@ -385,7 +385,6 @@ impl Maolan {
                 | Message::ClipSetMuted { .. }
                 | Message::ClipAssignToSessionSlot { .. }
                 | Message::ClipOpenPitchCorrection { .. }
-                | Message::ClipSeparateVespa { .. }
                 | Message::UngroupClip { .. }
                 | Message::GroupSelectedClips
         ) {
@@ -665,6 +664,7 @@ impl Maolan {
             | Message::PitchCorrectionFrameLikenessChanged(_)
             | Message::PitchCorrectionInertiaChanged(_)
             | Message::PitchCorrectionFormantCompensationChanged(_)
+            | Message::PitchCorrectionContentKindChanged(_)
             | Message::PitchCorrectionDetectorChanged(_)
             | Message::PitchCorrectionModeChanged(_)
             | Message::ClipPitchCorrectionResynthFinished { .. }
@@ -800,7 +800,6 @@ impl Maolan {
             | Message::GroupSelectedClips
             | Message::UngroupClip { .. }
             | Message::ClipOpenPitchCorrection { .. }
-            | Message::ClipSeparateVespa { .. }
             | Message::ClipVespaSeparationFinished { .. }
             | Message::ClipExportPitchCorrectionMidi { .. }
             | Message::ClipPitchCorrectionMidiFileSelected { path: Some(_), .. }
