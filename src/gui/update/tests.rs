@@ -999,6 +999,88 @@ fn basic_pitch_onsets_move_to_shared_leading_edge() {
 }
 
 #[test]
+fn basic_pitch_recovers_shared_chord_onset_after_late_low_note() {
+    let notes = [(36_u8, 16_usize, 44_usize), (43, 5, 20), (48, 7, 24)]
+        .into_iter()
+        .map(|(pitch, start_frame, end_frame)| basic_pitch::NoteEvent {
+            start_frame,
+            end_frame,
+            start_s: basic_pitch::notes::frame_to_time(start_frame),
+            end_s: basic_pitch::notes::frame_to_time(end_frame),
+            pitch,
+            amplitude: 0.9,
+            pitch_bends: Some(vec![0; end_frame - start_frame]),
+        })
+        .collect::<Vec<_>>();
+    let activations = [
+        [
+            0.45886123, 0.50511956, 0.5484187, 0.6017425, 0.6374544, 0.6503337, 0.62539965,
+            0.5810927, 0.5513992, 0.5604535, 0.58099365, 0.5716518, 0.5401318, 0.52726406,
+            0.5283949, 0.53412616, 0.5430833, 0.48393053, 0.39295423, 0.32106158, 0.26249787,
+            0.2589466, 0.29561734, 0.3822917, 0.47388116, 0.49943852, 0.430851, 0.37494558,
+            0.40402317, 0.40616235,
+        ],
+        [
+            0.4033615, 0.44189212, 0.36890605, 0.34410965, 0.42223436, 0.50327075, 0.4786069,
+            0.3988881, 0.35837394, 0.3589801, 0.35118723, 0.31291336, 0.25885797, 0.23131451,
+            0.21936983, 0.24870208, 0.2779265, 0.27297765, 0.24035436, 0.22811031, 0.21910113,
+            0.2161403, 0.23849076, 0.26715463, 0.28112838, 0.30148157, 0.27819937, 0.22931471,
+            0.18973544, 0.196881,
+        ],
+        [
+            0.45426053,
+            0.525907,
+            0.51436424,
+            0.50222296,
+            0.50861627,
+            0.5483889,
+            0.5942876,
+            0.6050763,
+            0.49977255,
+            0.40090787,
+            0.33306414,
+            0.43120188,
+            0.56826985,
+            0.6787852,
+            0.69954336,
+            0.6440362,
+            0.5862059,
+            0.5339699,
+            0.38048765,
+            0.21086842,
+            0.118462026,
+            0.10440752,
+            0.1734238,
+            0.36674184,
+            0.5338888,
+            0.53064704,
+            0.39180675,
+            0.28420353,
+            0.29371294,
+            0.26534808,
+        ],
+    ];
+    let mut onset = basic_pitch::Posteriorgram::zeros(45, 88);
+    for (note, values) in notes.iter().zip(activations) {
+        let bin = usize::from(note.pitch - basic_pitch::constants::MIDI_OFFSET);
+        for (frame, activation) in values.into_iter().enumerate() {
+            onset.as_mut_slice()[frame * 88 + bin] = activation;
+        }
+    }
+
+    let refined = Maolan::refine_basic_pitch_onsets(&notes, &onset);
+    let shared_start = basic_pitch::notes::frame_to_time(5);
+    assert!(refined.iter().all(|note| note.start_s == shared_start));
+    assert_eq!(
+        refined
+            .iter()
+            .map(|note| note.start_frame)
+            .collect::<Vec<_>>(),
+        vec![16, 5, 7]
+    );
+}
+
+#[test]
 fn basic_pitch_chord_frames_remain_separate_notes() {
     let notes = [36, 43, 48]
         .into_iter()
