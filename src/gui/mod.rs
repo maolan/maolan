@@ -196,11 +196,8 @@ struct ExportWriteRequest<'a> {
 #[derive(Clone)]
 struct ExportTrackData {
     name: String,
-    level: f32,
-    balance: f32,
     muted: bool,
     soloed: bool,
-    output_ports: usize,
     is_folder: bool,
     parent_track: Option<String>,
     clips: Vec<crate::state::AudioClip>,
