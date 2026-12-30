@@ -4603,9 +4603,9 @@ dependencies = [
 
 [[package]]
 name = "hi_sparse_bitset"
-version = "0.10.1"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb8a7625116f5eeb2e06b2632e282edc41c74bfbc4e16bdcdb5ad16421c1075f"
+checksum = "46d3dfdf0a9c3189b265070d8b0ec5b879c297f4d09c93b6eddbe33598ba07d5"
 dependencies = [
  "wide",
 ]
@@ -6014,9 +6014,9 @@ dependencies = [
 
 [[package]]
 name = "maolan-engine"
-version = "0.4.46"
+version = "0.4.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a03f63d5919e89a468ca9e24fff1f64bcc00edd3d8b35d7c9e6a0d1a71f4528c"
+checksum = "75df78fae3c98a8c35ab513699739b0fa2aea16a730b73c51316e99081d28dd9"
 dependencies = [
  "alsa",
  "arc-swap",
@@ -6131,9 +6131,9 @@ dependencies = [
 
 [[package]]
 name = "maolan-plugin-host"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc6496da5d3a4c34704210552c06424a1cfdc317d5a694da3a01ab2ac78b0579"
+checksum = "186cd12f8b3ffc370257e74f0222d4b32adbd50867648685ceed7ef735c9adb3"
 dependencies = [
  "arc-swap",
  "crossbeam-channel",
@@ -7940,7 +7940,7 @@ dependencies = [
  "downcast-rs 2.0.2",
  "dyn-clone",
  "hashbrown 0.17.2",
- "hi_sparse_bitset 0.10.1",
+ "hi_sparse_bitset 0.11.0",
  "indexmap",
  "inventory",
  "linkme",
@@ -9330,9 +9330,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.157"
+version = "1.0.158"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+checksum = "32677bed4724cf5acfc0a6e253be59bdf934239bd35e0e5f7c67966db69bf39a"
 dependencies = [
  "itoa",
  "memchr",
