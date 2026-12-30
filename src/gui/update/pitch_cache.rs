@@ -1,6 +1,6 @@
 use super::*;
 
-const BASIC_PITCH_CACHE_VERSION: u8 = 2;
+const BASIC_PITCH_CACHE_VERSION: u8 = 3;
 
 impl Maolan {
     pub(in crate::gui) fn pitch_correction_cache_file_name(

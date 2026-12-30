@@ -179,7 +179,7 @@ impl Graph {
         Self::label(name).parse().ok()
     }
 
-    fn sort_ports(ports: &mut Vec<&maolan_engine::message::JackPortInfo>) {
+    fn sort_ports(ports: &mut [&maolan_engine::message::JackPortInfo]) {
         let kind_order = |kind| match kind {
             Kind::Audio => 0,
             Kind::MIDI => 1,

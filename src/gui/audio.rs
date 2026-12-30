@@ -289,24 +289,106 @@ impl Maolan {
         const BASELINE_LOOKBACK_FRAMES: usize = 5;
         const MIN_PROMINENCE: f32 = 0.1;
         const LEADING_EDGE_RATIO: f32 = 0.2;
+        const MAX_CHORD_START_SPREAD_FRAMES: usize = 12;
+        const MIN_SHARED_ONSET: f32 = 0.5;
 
         let values = onset.as_slice();
         let bins = basic_pitch::constants::N_FREQ_BINS_NOTES;
+        let activation = |bin: usize, frame: usize| {
+            if frame < onset.n_frames() && bin < bins {
+                values[frame * bins + bin]
+            } else {
+                0.0
+            }
+        };
+        let is_peak = |bin: usize, frame: usize| {
+            frame > 0
+                && frame + 1 < onset.n_frames()
+                && activation(bin, frame) >= MIN_SHARED_ONSET
+                && activation(bin, frame) > activation(bin, frame - 1)
+                && activation(bin, frame) > activation(bin, frame + 1)
+        };
+        let note_bin = |index: usize| {
+            usize::from(notes[index].pitch)
+                .checked_sub(usize::from(basic_pitch::constants::MIDI_OFFSET))
+                .filter(|&bin| bin < bins)
+        };
+
+        let mut sorted = (0..notes.len()).collect::<Vec<_>>();
+        sorted.sort_by_key(|&index| notes[index].start_frame);
+        let mut shared =
+            std::collections::BTreeMap::<usize, std::collections::BTreeSet<usize>>::new();
+        for (left_position, &left) in sorted.iter().enumerate() {
+            let earlier = notes[left].start_frame;
+            let Some(left_bin) = note_bin(left) else {
+                continue;
+            };
+            for &right in sorted.iter().skip(left_position + 1) {
+                let later = notes[right].start_frame;
+                if later.saturating_sub(earlier) > MAX_CHORD_START_SPREAD_FRAMES {
+                    break;
+                }
+                let Some(right_bin) = note_bin(right) else {
+                    continue;
+                };
+                for frame in earlier.saturating_sub(MAX_CHORD_START_SPREAD_FRAMES)..=earlier {
+                    if activation(left_bin, frame) < MIN_SHARED_ONSET
+                        || activation(right_bin, frame) < MIN_SHARED_ONSET
+                    {
+                        continue;
+                    }
+                    let peaks = usize::from(is_peak(left_bin, frame))
+                        + usize::from(is_peak(right_bin, frame));
+                    if peaks == 2 || (frame == earlier && peaks > 0) {
+                        let group = shared.entry(frame).or_default();
+                        group.insert(left);
+                        group.insert(right);
+                    }
+                }
+            }
+        }
+
+        let mut shared = shared
+            .into_iter()
+            .filter(|(_, indices)| indices.len() > 1)
+            .collect::<Vec<_>>();
+        shared.sort_by(|(left_frame, left), (right_frame, right)| {
+            right
+                .len()
+                .cmp(&left.len())
+                .then_with(|| left_frame.cmp(right_frame))
+        });
+        let mut refined = notes.to_vec();
+        let mut assigned = vec![false; notes.len()];
+        for (frame, indices) in shared {
+            if indices.iter().any(|&index| assigned[index])
+                || indices
+                    .iter()
+                    .all(|&index| notes[index].start_frame == frame)
+            {
+                continue;
+            }
+            let start_s = basic_pitch::notes::frame_to_time(frame);
+            for index in indices {
+                refined[index].start_s = start_s;
+                assigned[index] = true;
+            }
+        }
+
         let mut groups = std::collections::BTreeMap::<usize, Vec<usize>>::new();
         for (index, note) in notes.iter().enumerate() {
-            groups.entry(note.start_frame).or_default().push(index);
+            if !assigned[index] {
+                groups.entry(note.start_frame).or_default().push(index);
+            }
         }
-        let mut refined = notes.to_vec();
         for (start_frame, indices) in groups {
             let first = start_frame.saturating_sub(LOOKBACK_FRAMES);
             let baseline_first = start_frame.saturating_sub(BASELINE_LOOKBACK_FRAMES);
             let leading_edge = indices
                 .iter()
                 .filter_map(|&index| {
-                    let note = &notes[index];
-                    let bin = usize::from(note.pitch)
-                        .checked_sub(usize::from(basic_pitch::constants::MIDI_OFFSET))?;
-                    if bin >= bins || start_frame >= onset.n_frames() {
+                    let bin = note_bin(index)?;
+                    if start_frame >= onset.n_frames() {
                         return None;
                     }
                     let activation = |frame: usize| values[frame * bins + bin];
