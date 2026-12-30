@@ -339,7 +339,10 @@ impl Maolan {
                     return Err(io::Error::other("Export cancelled".to_string()));
                 }
                 if let Err(e) = CLIENT
-                    .send(EngineMessage::Request(Action::StemsOfflineBounce { stems }))
+                    .send(EngineMessage::Request(Action::StemsOfflineBounce {
+                        stems,
+                        mixdown_hw_out_ports: None,
+                    }))
                     .await
                 {
                     return Err(io::Error::other(format!(

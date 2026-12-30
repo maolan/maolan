@@ -1638,8 +1638,20 @@ async fn run_timed_playback_once(
         .map_err(|err| format!("Failed to send open-audio request: {err}"))?;
     wait_for_hw_ready(&mut app, &mut rx, Duration::from_secs(5)).await?;
 
+    client.send(EngineMessage::Request(Action::Stop)).await?;
+    drain_engine_for(&mut app, &mut rx, Duration::from_millis(100)).await;
+
     app.session_restore_in_progress = true;
-    for action in load_session_restore_actions(session_dir, &options.branch)? {
+    let actions = load_session_restore_actions(session_dir, &options.branch)?;
+    eprintln!(
+        "CLI restore actions: {} total, {} CLAP loads",
+        actions.len(),
+        actions
+            .iter()
+            .filter(|action| matches!(action, Action::TrackLoadClapPlugin { .. }))
+            .count()
+    );
+    for action in actions {
         client
             .send(EngineMessage::Request(action))
             .await
