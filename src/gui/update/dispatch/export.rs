@@ -870,6 +870,11 @@ impl Maolan {
                     .lock()
                     .expect("stem bounce outcome lock poisoned") =
                     crate::gui::field_groups::StemBounceOutcome::Pending;
+                if matches!(render_mode, crate::message::ExportRenderMode::Mixdown) {
+                    self.transfer
+                        .export_pending_bounces
+                        .insert(maolan_engine::message::STEMS_BOUNCE_JOB_KEY.to_string());
+                }
                 if !matches!(render_mode, crate::message::ExportRenderMode::Mixdown) {
                     // Insert the sentinel for the single multi-stem bounce job
                     // exactly when export_session (gui/mod.rs tracks_to_bounce)

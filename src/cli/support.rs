@@ -21,31 +21,19 @@ struct SavedConnection {
 }
 
 #[derive(Debug, Clone)]
-pub struct ExportConnection {
-    pub from_track: String,
-    pub from_port: usize,
-    pub to_track: String,
-    pub to_port: usize,
-    pub kind: Kind,
-}
-
-#[derive(Debug, Clone)]
 pub struct ExportTrack {
     pub name: String,
-    pub level: f32,
-    pub balance: f32,
     pub muted: bool,
     pub soloed: bool,
-    pub output_ports: usize,
-    pub is_folder: bool,
-    pub parent_track: Option<String>,
     pub audio_clips: Vec<AudioClipData>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ExportSessionData {
     pub tracks: Vec<ExportTrack>,
-    pub connections: Vec<ExportConnection>,
+    pub session_range: Option<(usize, usize)>,
+    pub loop_range: Option<(usize, usize)>,
+    pub punch_range: Option<(usize, usize)>,
 }
 
 pub fn load_session_restore_actions(
@@ -280,9 +268,18 @@ pub fn load_export_session_data(
         .iter()
         .map(parse_export_track)
         .collect::<Result<Vec<_>, String>>()?;
+    let transport = session.get("transport");
     Ok(ExportSessionData {
         tracks,
-        connections: parse_export_connections(session.get("connections"))?,
+        session_range: parse_optional_range(
+            transport.and_then(|transport| transport.get("session_range_samples")),
+        )?,
+        loop_range: parse_optional_range(
+            transport.and_then(|transport| transport.get("loop_range_samples")),
+        )?,
+        punch_range: parse_optional_range(
+            transport.and_then(|transport| transport.get("punch_range_samples")),
+        )?,
     })
 }
 
@@ -796,7 +793,6 @@ fn parse_export_track(track: &Value) -> Result<ExportTrack, String> {
     let audio = track
         .get("audio")
         .ok_or_else(|| format!("Track '{name}' is missing audio section"))?;
-    let output_ports = get_required_usize(audio, "outs", &name)?.max(1);
     let audio_clips = audio
         .get("clips")
         .and_then(Value::as_array)
@@ -810,49 +806,13 @@ fn parse_export_track(track: &Value) -> Result<ExportTrack, String> {
         .unwrap_or_default();
     Ok(ExportTrack {
         name,
-        level: track.get("level").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-        balance: track.get("balance").and_then(Value::as_f64).unwrap_or(0.0) as f32,
         muted: track.get("muted").and_then(Value::as_bool).unwrap_or(false),
         soloed: track
             .get("soloed")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        output_ports,
-        is_folder: track
-            .get("is_folder")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        parent_track: track
-            .get("parent_track")
-            .and_then(Value::as_str)
-            .map(|s| s.to_string()),
         audio_clips,
     })
-}
-
-fn parse_export_connections(value: Option<&Value>) -> Result<Vec<ExportConnection>, String> {
-    let Some(connections) = value.and_then(Value::as_array) else {
-        return Ok(Vec::new());
-    };
-    connections
-        .iter()
-        .map(|connection| {
-            Ok(ExportConnection {
-                from_track: get_required_str(connection, "from_track")?.to_string(),
-                from_port: connection
-                    .get("from_port")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as usize,
-                to_track: get_required_str(connection, "to_track")?.to_string(),
-                to_port: connection
-                    .get("to_port")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as usize,
-                kind: parse_kind(connection.get("kind"))
-                    .ok_or_else(|| "Failed to parse connection kind".to_string())?,
-            })
-        })
-        .collect()
 }
 
 fn push_optional_f32<F>(actions: &mut Vec<Action>, track: &Value, key: &str, build: F)

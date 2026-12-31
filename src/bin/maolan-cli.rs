@@ -9,8 +9,8 @@ mod session_restore {
 
 use cli::config::{CliConfig, load_session_end_sample};
 use cli::export::{
-    EXPORT_DITHER_ALL, EXPORT_NORMALIZE_MODE_ALL, EXPORT_RENDER_MODE_ALL, ExportBitDepth,
-    ExportFormat, ExportNormalizeMode, ExportRenderMode, ExportSettings,
+    EXPORT_DITHER_ALL, EXPORT_NORMALIZE_MODE_ALL, EXPORT_RANGE_ALL, EXPORT_RENDER_MODE_ALL,
+    ExportBitDepth, ExportFormat, ExportNormalizeMode, ExportRenderMode, ExportSettings,
     STANDARD_EXPORT_SAMPLE_RATES, default_export_base_path, export_bit_depth_options,
     export_session, validate_export_settings,
 };
@@ -116,6 +116,7 @@ enum ExportField {
     BitDepth,
     Dither,
     RenderMode,
+    Range,
     HwOutPort(usize),
     RealtimeFallback,
     MasterLimiter,
@@ -250,7 +251,7 @@ impl App {
         export_tx: &UnboundedSender<ExportEvent>,
     ) -> bool {
         if self.export_ui.is_some() {
-            return self.handle_export_command(command, export_tx);
+            return self.handle_export_command(client, command, export_tx);
         }
 
         match command {
@@ -378,6 +379,7 @@ impl App {
 
     fn handle_export_command(
         &mut self,
+        client: &Client,
         command: AppCommand,
         export_tx: &UnboundedSender<ExportEvent>,
     ) -> bool {
@@ -416,7 +418,7 @@ impl App {
             | AppCommand::JumpToStart
             | AppCommand::JumpToEnd
             | AppCommand::Panic => {
-                self.activate_export_field(export_tx);
+                self.activate_export_field(client, export_tx);
                 true
             }
             AppCommand::None => true,
@@ -832,6 +834,7 @@ impl App {
             fields.push(ExportField::Dither);
         }
         fields.push(ExportField::RenderMode);
+        fields.push(ExportField::Range);
         if matches!(export_ui.settings.render_mode, ExportRenderMode::Mixdown) {
             fields.extend((0..self.output_channels.max(1)).map(ExportField::HwOutPort));
         }
@@ -904,6 +907,13 @@ impl App {
                     delta,
                 );
             }
+            ExportField::Range => {
+                cycle_copy(
+                    &mut export_ui.settings.export_range,
+                    &EXPORT_RANGE_ALL,
+                    delta,
+                );
+            }
             ExportField::HwOutPort(port) => {
                 toggle_hw_out_port(&mut export_ui.settings.hw_out_ports, port);
             }
@@ -961,13 +971,13 @@ impl App {
         }
     }
 
-    fn activate_export_field(&mut self, export_tx: &UnboundedSender<ExportEvent>) {
+    fn activate_export_field(&mut self, client: &Client, export_tx: &UnboundedSender<ExportEvent>) {
         let field = match self.selected_export_field() {
             Some(field) => field,
             None => return,
         };
         match field {
-            ExportField::ExportNow => self.start_export(export_tx),
+            ExportField::ExportNow => self.start_export(client, export_tx),
             ExportField::Cancel => {
                 self.export_ui = None;
                 self.status = "Export panel closed".to_string();
@@ -976,7 +986,7 @@ impl App {
         }
     }
 
-    fn start_export(&mut self, export_tx: &UnboundedSender<ExportEvent>) {
+    fn start_export(&mut self, client: &Client, export_tx: &UnboundedSender<ExportEvent>) {
         if self.export_in_progress {
             self.status = "Export already in progress".to_string();
             return;
@@ -997,6 +1007,7 @@ impl App {
         let settings = export_ui.settings.clone();
         let session = export_ui.session.clone();
         let tx = export_tx.clone();
+        let client = client.clone();
         self.export_in_progress = true;
         self.export_progress = 0.0;
         self.export_operation = Some("Preparing".to_string());
@@ -1004,6 +1015,7 @@ impl App {
         self.sticky_status = true;
         tokio::spawn(async move {
             let result = export_session(
+                &client,
                 &session,
                 &session_dir,
                 &export_base_path,
@@ -1062,6 +1074,7 @@ impl App {
             ExportField::BitDepth => format!("Bit depth: {}", settings.bit_depth),
             ExportField::Dither => format!("Dither: {}", settings.dither),
             ExportField::RenderMode => format!("Render mode: {}", settings.render_mode),
+            ExportField::Range => format!("Range: {}", settings.export_range),
             ExportField::HwOutPort(port) => format!(
                 "[{}] hw:out {}",
                 mark(settings.hw_out_ports.contains(&port)),

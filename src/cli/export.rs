@@ -1,11 +1,14 @@
 use crate::cli::support::{ExportSessionData, ExportTrack};
 use maolan_engine::{
     audio_codec::{AudioDither, AudioEncodeFormat, WavBitDepth},
-    kind::Kind,
-    message::AudioClipData,
+    client::Client,
+    message::{
+        Action, AudioClipData, MIXDOWN_BOUNCE_TRACK_KEY, Message as EngineMessage,
+        OfflineBounceStem, OfflineStemOutput,
+    },
 };
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::BTreeSet,
     fmt, fs, io,
     path::{Path, PathBuf},
     time::Duration,
@@ -96,6 +99,25 @@ pub enum ExportRenderMode {
     StemsPreFader,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportRange {
+    Session,
+    Loop,
+    Punch,
+    All,
+}
+
+impl fmt::Display for ExportRange {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Session => write!(formatter, "Session"),
+            Self::Loop => write!(formatter, "Loop"),
+            Self::Punch => write!(formatter, "Punch"),
+            Self::All => write!(formatter, "All"),
+        }
+    }
+}
+
 impl fmt::Display for ExportRenderMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -147,6 +169,12 @@ pub const EXPORT_RENDER_MODE_ALL: [ExportRenderMode; 3] = [
     ExportRenderMode::StemsPostFader,
     ExportRenderMode::StemsPreFader,
 ];
+pub const EXPORT_RANGE_ALL: [ExportRange; 4] = [
+    ExportRange::Session,
+    ExportRange::Loop,
+    ExportRange::Punch,
+    ExportRange::All,
+];
 pub const EXPORT_BIT_DEPTH_ALL: [ExportBitDepth; 4] = [
     ExportBitDepth::Int16,
     ExportBitDepth::Int24,
@@ -171,6 +199,7 @@ pub struct ExportSettings {
     pub bit_depth: ExportBitDepth,
     pub dither: ExportDither,
     pub render_mode: ExportRenderMode,
+    pub export_range: ExportRange,
     pub hw_out_ports: BTreeSet<usize>,
     pub realtime_fallback: bool,
     pub normalize: bool,
@@ -194,6 +223,7 @@ impl ExportSettings {
             bit_depth: ExportBitDepth::Int24,
             dither: ExportDither::Triangular,
             render_mode: ExportRenderMode::Mixdown,
+            export_range: ExportRange::Session,
             hw_out_ports: default_hw_out_ports(hw_output_channels),
             realtime_fallback: false,
             normalize: false,
@@ -282,96 +312,8 @@ pub fn default_export_base_path(session_dir: &Path) -> PathBuf {
     session_dir.join("export")
 }
 
-/// Compute which hw:out ports a track's output port reaches, following
-/// track-to-track and folder routing. This mirrors the engine's routing
-/// enough to make the offline export sound like the live playback.
-fn reachable_hw_out_ports(
-    track_name: &str,
-    source_port: usize,
-    connections: &[crate::cli::support::ExportConnection],
-    tracks: &HashMap<String, ExportTrack>,
-    visited: &mut HashSet<(String, usize)>,
-) -> Vec<usize> {
-    if !visited.insert((track_name.to_string(), source_port)) {
-        return Vec::new();
-    }
-    let mut result = Vec::new();
-    // Implicit routing: child tracks feed their parent folder's outputs
-    // one-to-one when channel counts match. The engine creates these
-    // AudioIO connections automatically and does not store them in the
-    // session's connection list.
-    if let Some(parent_name) = tracks.get(track_name).and_then(|t| t.parent_track.as_ref())
-        && let Some(parent) = tracks.get(parent_name)
-        && parent.is_folder
-        && source_port < parent.output_ports
-    {
-        result.extend(reachable_hw_out_ports(
-            parent_name,
-            source_port,
-            connections,
-            tracks,
-            visited,
-        ));
-    }
-    for conn in connections {
-        if conn.kind != Kind::Audio {
-            continue;
-        }
-        if conn.from_track != track_name || conn.from_port != source_port {
-            continue;
-        }
-        if conn.to_track == "hw:out" {
-            result.push(conn.to_port);
-            continue;
-        }
-        let Some(dest) = tracks.get(&conn.to_track) else {
-            continue;
-        };
-        let is_child_to_folder = dest.is_folder
-            && dest
-                .parent_track
-                .as_ref()
-                .is_some_and(|parent| parent == track_name);
-        if dest.is_folder {
-            if is_child_to_folder {
-                // child track -> folder output: continue from that folder output.
-                result.extend(reachable_hw_out_ports(
-                    &conn.to_track,
-                    conn.to_port,
-                    connections,
-                    tracks,
-                    visited,
-                ));
-            } else {
-                // external source -> folder input: folder sums inputs to all outputs.
-                for out_port in 0..dest.output_ports {
-                    result.extend(reachable_hw_out_ports(
-                        &conn.to_track,
-                        out_port,
-                        connections,
-                        tracks,
-                        visited,
-                    ));
-                }
-            }
-        } else {
-            // Normal track: input port routes to the same output port.
-            let out_port = conn.to_port.min(dest.output_ports.saturating_sub(1));
-            result.extend(reachable_hw_out_ports(
-                &conn.to_track,
-                out_port,
-                connections,
-                tracks,
-                visited,
-            ));
-        }
-    }
-    result.sort_unstable();
-    result.dedup();
-    result
-}
-
 pub async fn export_session<F>(
+    client: &Client,
     session: &ExportSessionData,
     session_root: &Path,
     export_base_path: &Path,
@@ -381,9 +323,10 @@ pub async fn export_session<F>(
 where
     F: FnMut(f32, Option<String>),
 {
-    let mut tracks = session.tracks.clone();
-    let connections = session.connections.clone();
-    let total_length = tracks
+    let _ = session_root;
+    validate_export_settings(settings, session).map_err(io::Error::other)?;
+    let total_length = session
+        .tracks
         .iter()
         .flat_map(|track| track.audio_clips.iter())
         .map(audio_clip_end)
@@ -392,230 +335,211 @@ where
     if total_length == 0 {
         return Err(io::Error::other("No audio clips found. Nothing to export."));
     }
-
-    let export_formats = settings.selected_formats();
-    let has_solo = tracks.iter().any(|track| track.soloed);
-
-    progress_callback(0.0, Some("Analyzing tracks".to_string()));
-    tokio::task::yield_now().await;
-
-    if matches!(settings.render_mode, ExportRenderMode::Mixdown) {
-        let output_ports: Vec<usize> = settings.hw_out_ports.iter().copied().collect();
-        let output_channels = output_ports.len().max(1);
-        let hw_out_channel_map: HashMap<usize, usize> = output_ports
-            .iter()
-            .enumerate()
-            .map(|(channel_idx, port)| (*port, channel_idx))
-            .collect();
-        let track_map: HashMap<String, ExportTrack> =
-            tracks.iter().map(|t| (t.name.clone(), t.clone())).collect();
-        let mut mixed_buffer = vec![0.0_f32; total_length * output_channels];
-        let track_count = tracks.len().max(1);
-        for (track_idx, track) in tracks.iter_mut().enumerate() {
-            if track.muted || (has_solo && !track.soloed) {
-                continue;
-            }
-            let progress_start = 0.1 + (track_idx as f32 / track_count as f32) * 0.7;
-            let progress_span = 0.7 / track_count as f32;
-            progress_callback(
-                progress_start,
-                Some(format!("Processing track: {}", track.name)),
-            );
-            tokio::task::yield_now().await;
-
-            let mut routed_ports: Vec<(usize, usize)> = Vec::new();
-            for source_port in 0..track.output_ports {
-                let mut visited = HashSet::new();
-                for hw_out_port in reachable_hw_out_ports(
-                    &track.name,
-                    source_port,
-                    &connections,
-                    &track_map,
-                    &mut visited,
-                ) {
-                    if let Some(&dest_channel) = hw_out_channel_map.get(&hw_out_port) {
-                        routed_ports.push((source_port, dest_channel));
-                    }
-                }
-            }
-            routed_ports.sort_unstable();
-            routed_ports.dedup();
-            if routed_ports.is_empty() {
-                continue;
-            }
-            let track_buffer = mix_track_clips_to_channels(
-                &track.audio_clips,
-                session_root,
-                total_length,
-                track.output_ports,
-                track.level,
-                track.balance,
-                true,
-            )?;
-            for frame in 0..total_length {
-                let track_base = frame * track.output_ports.max(1);
-                let mixed_base = frame * output_channels;
-                for (source_port, dest_channel) in &routed_ports {
-                    if *source_port >= track.output_ports.max(1) {
-                        continue;
-                    }
-                    mixed_buffer[mixed_base + *dest_channel] +=
-                        track_buffer[track_base + *source_port];
-                }
-            }
-            progress_callback(
-                progress_start + progress_span,
-                Some(format!("Finished: {}", track.name)),
-            );
-        }
-
-        if settings.realtime_fallback {
-            progress_callback(0.82, Some("Real-time fallback pacing".to_string()));
-            let seconds = (total_length as f64 / settings.sample_rate_hz.max(1) as f64).max(0.0);
-            tokio::time::sleep(Duration::from_secs_f64(seconds)).await;
-        }
-
-        if settings.normalize {
-            apply_export_normalization(
-                &mut mixed_buffer,
-                ExportNormalizeParams {
-                    mode: settings.normalize_mode,
-                    target_dbfs: settings.normalize_dbfs,
-                    target_lufs: settings.normalize_lufs,
-                    true_peak_dbtp: settings.normalize_dbtp,
-                    tp_limiter: settings.normalize_tp_limiter,
-                    sample_rate: settings.sample_rate_hz as i32,
-                    output_channels,
-                },
-            )?;
-        }
-        apply_master_limiter(
-            &mut mixed_buffer,
-            settings.master_limiter,
-            settings.master_limiter_ceiling_dbtp,
-        );
-
-        let base_path = export_base_path.to_path_buf();
-        let write_span = 0.1 / export_formats.len().max(1) as f32;
-        let mut written = Vec::new();
-        for (format_idx, format) in export_formats.iter().enumerate() {
-            progress_callback(
-                (0.9 + write_span * format_idx as f32).clamp(0.0, 0.99),
-                Some(format!("Writing {} ({})", format, settings.bit_depth)),
-            );
-            let out_path = base_path.with_extension(export_format_extension(*format));
-            write_export_audio(ExportWriteRequest {
-                export_path: &out_path,
-                mixed_buffer: &mixed_buffer,
-                sample_rate: settings.sample_rate_hz as i32,
-                output_channels,
-                bit_depth: settings.bit_depth,
-                dither: settings.dither,
-                format: *format,
-            })?;
-            written.push(out_path);
-        }
-        progress_callback(1.0, Some("Complete".to_string()));
-        return Ok(written);
-    }
-
-    let stem_mode_label = if matches!(settings.render_mode, ExportRenderMode::StemsPreFader) {
-        "pre"
-    } else {
-        "post"
-    };
+    let (range_start, range_end) = selected_export_range(session, settings, total_length)?;
+    let length_samples = range_end - range_start;
+    let formats = settings.selected_formats();
+    let is_mixdown = matches!(settings.render_mode, ExportRenderMode::Mixdown);
+    let has_solo = session.tracks.iter().any(|track| track.soloed);
     let export_parent = export_base_path.parent().unwrap_or_else(|| Path::new("."));
     let export_stem = export_base_path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("export");
     let stem_dir = export_parent.join(format!("{export_stem}_stems"));
-    fs::create_dir_all(&stem_dir)?;
-
-    let selected_tracks: Vec<&ExportTrack> = tracks
+    if !is_mixdown {
+        fs::create_dir_all(&stem_dir)?;
+    }
+    let stem_mode_label = if matches!(settings.render_mode, ExportRenderMode::StemsPreFader) {
+        "pre"
+    } else {
+        "post"
+    };
+    let selected_tracks: Vec<&ExportTrack> = session
+        .tracks
         .iter()
         .filter(|track| !track.muted && (!has_solo || track.soloed))
         .collect();
-    if selected_tracks.is_empty() {
+    if !is_mixdown && selected_tracks.is_empty() {
         return Err(io::Error::other("No tracks are eligible for stem export"));
     }
 
+    let mut requests = Vec::new();
+    let mut outputs = Vec::new();
+    let mut temporary_files = Vec::new();
+    if is_mixdown {
+        let path = export_parent.join(format!(".{export_stem}_mixdown_{}.wav", std::process::id()));
+        temporary_files.push(path.clone());
+        requests.push(OfflineBounceStem {
+            track_name: MIXDOWN_BOUNCE_TRACK_KEY.to_string(),
+            start_sample: range_start,
+            length_samples,
+            sample_rate: settings.sample_rate_hz,
+            limiter_ceiling: None,
+            automation_lanes: vec![],
+            apply_fader: true,
+            outputs: vec![OfflineStemOutput {
+                path: path.to_string_lossy().to_string(),
+                format: maolan_engine::audio_codec::AudioEncodeFormat::Wav(
+                    maolan_engine::audio_codec::WavBitDepth::Float32,
+                ),
+                dither: maolan_engine::audio_codec::AudioDither::None,
+            }],
+        });
+        outputs.push((export_base_path.to_path_buf(), path));
+    } else {
+        for track in selected_tracks {
+            let safe_name = sanitize_export_component(&track.name);
+            let path = stem_dir.join(format!(
+                ".{safe_name}_{}_{}.wav",
+                std::process::id(),
+                requests.len()
+            ));
+            temporary_files.push(path.clone());
+            requests.push(OfflineBounceStem {
+                track_name: track.name.clone(),
+                start_sample: range_start,
+                length_samples,
+                sample_rate: settings.sample_rate_hz,
+                limiter_ceiling: None,
+                automation_lanes: vec![],
+                apply_fader: matches!(settings.render_mode, ExportRenderMode::StemsPostFader),
+                outputs: vec![OfflineStemOutput {
+                    path: path.to_string_lossy().to_string(),
+                    format: maolan_engine::audio_codec::AudioEncodeFormat::Wav(
+                        maolan_engine::audio_codec::WavBitDepth::Float32,
+                    ),
+                    dither: maolan_engine::audio_codec::AudioDither::None,
+                }],
+            });
+            outputs.push((
+                stem_dir.join(format!("{safe_name}_{stem_mode_label}")),
+                path,
+            ));
+        }
+    }
+
+    progress_callback(0.05, Some("Rendering with engine".to_string()));
+    let bounced = run_engine_bounce(
+        client,
+        requests,
+        is_mixdown.then(|| settings.hw_out_ports.iter().copied().collect()),
+        &mut progress_callback,
+    )
+    .await?;
+    if bounced.len() != outputs.len() {
+        for path in &temporary_files {
+            let _ = fs::remove_file(path);
+        }
+        return Err(io::Error::other("Engine returned an incomplete export"));
+    }
+
     let mut written = Vec::new();
-    let is_post_fader = matches!(settings.render_mode, ExportRenderMode::StemsPostFader);
-    for (idx, track) in selected_tracks.iter().enumerate() {
-        progress_callback(
-            0.1 + (idx as f32 / selected_tracks.len().max(1) as f32) * 0.75,
-            Some(format!("Rendering stem: {}", track.name)),
-        );
-        let output_channels = track.output_ports.max(1);
-        // Folder tracks hold no clips of their own; their stem is the sum of
-        // their subtracks, mixed the way they sound during playback.
-        let mut stem_buffer = if track.is_folder {
-            mix_folder_descendants(
-                track,
-                &tracks,
-                session_root,
-                total_length,
-                output_channels,
-                is_post_fader,
-                has_solo,
-                false,
-            )?
-        } else {
-            mix_track_clips_to_channels(
-                &track.audio_clips,
-                session_root,
-                total_length,
-                output_channels,
-                track.level,
-                track.balance,
-                is_post_fader,
-            )?
-        };
+    for (idx, (base, temporary)) in outputs.iter().enumerate() {
+        let (mut samples, channels, decoded_rate) =
+            maolan_engine::audio_codec::decode_audio_to_f32_interleaved_sync(temporary)?;
         if settings.normalize {
             apply_export_normalization(
-                &mut stem_buffer,
+                &mut samples,
                 ExportNormalizeParams {
                     mode: settings.normalize_mode,
                     target_dbfs: settings.normalize_dbfs,
                     target_lufs: settings.normalize_lufs,
                     true_peak_dbtp: settings.normalize_dbtp,
                     tp_limiter: settings.normalize_tp_limiter,
-                    sample_rate: settings.sample_rate_hz as i32,
-                    output_channels,
+                    sample_rate: decoded_rate as i32,
+                    output_channels: channels,
                 },
             )?;
         }
         apply_master_limiter(
-            &mut stem_buffer,
+            &mut samples,
             settings.master_limiter,
             settings.master_limiter_ceiling_dbtp,
         );
-        for format in &export_formats {
-            let stem_file = stem_dir.join(format!(
-                "{}_{}.{}",
-                sanitize_export_component(&track.name),
-                stem_mode_label,
-                export_format_extension(*format)
-            ));
+        for format in &formats {
+            let path = base.with_extension(export_format_extension(*format));
             write_export_audio(ExportWriteRequest {
-                export_path: &stem_file,
-                mixed_buffer: &stem_buffer,
-                sample_rate: settings.sample_rate_hz as i32,
-                output_channels,
+                export_path: &path,
+                mixed_buffer: &samples,
+                sample_rate: decoded_rate as i32,
+                output_channels: channels,
                 bit_depth: settings.bit_depth,
                 dither: settings.dither,
                 format: *format,
             })?;
-            written.push(stem_file);
+            written.push(path);
         }
-        if settings.realtime_fallback {
-            let seconds = (total_length as f64 / settings.sample_rate_hz.max(1) as f64).max(0.0);
-            tokio::time::sleep(Duration::from_secs_f64(seconds)).await;
-        }
+        let _ = fs::remove_file(temporary);
+        progress_callback(
+            0.8 + 0.2 * (idx + 1) as f32 / outputs.len().max(1) as f32,
+            Some("Writing export".to_string()),
+        );
+    }
+    if settings.realtime_fallback {
+        let seconds = length_samples as f64 / settings.sample_rate_hz.max(1) as f64;
+        tokio::time::sleep(Duration::from_secs_f64(seconds)).await;
     }
     progress_callback(1.0, Some("Complete".to_string()));
     Ok(written)
+}
+
+async fn run_engine_bounce<F>(
+    client: &Client,
+    stems: Vec<OfflineBounceStem>,
+    mixdown_hw_out_ports: Option<Vec<usize>>,
+    progress_callback: &mut F,
+) -> io::Result<Vec<OfflineBounceStem>>
+where
+    F: FnMut(f32, Option<String>),
+{
+    let mut rx = client.subscribe().await;
+    client
+        .send(EngineMessage::Request(Action::StemsOfflineBounce {
+            stems,
+            mixdown_hw_out_ports,
+        }))
+        .await
+        .map_err(io::Error::other)?;
+    while let Some(message) = rx.recv().await {
+        match message {
+            EngineMessage::Response(Ok(Action::StemsOfflineBounceProgress {
+                progress,
+                operation,
+            })) => progress_callback(0.05 + progress * 0.7, operation),
+            EngineMessage::Response(Ok(Action::StemsOfflineBounced { stems })) => {
+                return Ok(stems);
+            }
+            EngineMessage::Response(Ok(Action::StemsOfflineBounceCanceled)) => {
+                return Err(io::Error::other("Export cancelled"));
+            }
+            EngineMessage::Response(Err(error)) => return Err(io::Error::other(error)),
+            _ => {}
+        }
+    }
+    Err(io::Error::other("Engine disconnected during export"))
+}
+
+fn selected_export_range(
+    session: &ExportSessionData,
+    settings: &ExportSettings,
+    total_length: usize,
+) -> io::Result<(usize, usize)> {
+    let range = match settings.export_range {
+        ExportRange::Session => session.session_range,
+        ExportRange::Loop => session.loop_range,
+        ExportRange::Punch => session.punch_range,
+        ExportRange::All => Some((0, total_length)),
+    }
+    .ok_or_else(|| {
+        io::Error::other(format!(
+            "The selected export range ({}) is not available",
+            settings.export_range
+        ))
+    })?;
+    if range.1 <= range.0 {
+        return Err(io::Error::other("Export range must have a positive length"));
+    }
+    Ok(range)
 }
 
 fn audio_clip_end(clip: &AudioClipData) -> usize {
@@ -627,267 +551,6 @@ fn audio_clip_end(clip: &AudioClipData) -> usize {
             .unwrap_or(0)
     } else {
         clip.start + clip.length
-    }
-}
-
-fn mix_track_clips_to_channels(
-    clips: &[AudioClipData],
-    session_root: &Path,
-    total_length: usize,
-    output_channels: usize,
-    level_db: f32,
-    balance: f32,
-    apply_fader: bool,
-) -> io::Result<Vec<f32>> {
-    let output_channels = output_channels.max(1);
-    let mut mixed = vec![0.0_f32; total_length * output_channels];
-    let channel_gains = channel_gains(output_channels, level_db, balance, apply_fader);
-    for clip in clips {
-        mix_clip_into_buffer(
-            clip,
-            session_root,
-            &mut mixed,
-            total_length,
-            output_channels,
-            &channel_gains,
-        )?;
-    }
-    Ok(mixed)
-}
-
-fn channel_gains(
-    output_channels: usize,
-    level_db: f32,
-    balance: f32,
-    apply_fader: bool,
-) -> Vec<f32> {
-    if !apply_fader {
-        return vec![1.0; output_channels.max(1)];
-    }
-    let level_amp = 10.0_f32.powf(level_db / 20.0);
-    if output_channels == 2 {
-        vec![
-            if balance <= 0.0 {
-                level_amp
-            } else {
-                level_amp * (1.0 - balance)
-            },
-            if balance >= 0.0 {
-                level_amp
-            } else {
-                level_amp * (1.0 + balance)
-            },
-        ]
-    } else {
-        vec![level_amp; output_channels.max(1)]
-    }
-}
-
-/// Mix a folder track's stem from its subtracks. Each subtrack is rendered
-/// into its own output channels (with its fader applied when `apply_fader`
-/// is set) and accumulated one-to-one into the folder's channels, mirroring
-/// the engine's implicit child-to-parent routing; the folder's own fader is
-/// then applied on top, exactly as it is during playback. Nested folders
-/// recurse, so every level's fader is honored.
-///
-/// Audibility mirrors the engine's mute/solo policy: muted tracks (and
-/// tracks inside a muted folder) are silent, and when any track is soloed
-/// only soloed tracks and tracks inside a soloed folder contribute. The
-/// engine additionally keeps "upstream" tracks of a soloed track audible
-/// through explicit cross-track connections; that case is not replicated
-/// here.
-fn mix_folder_descendants(
-    folder: &ExportTrack,
-    tracks: &[ExportTrack],
-    session_root: &Path,
-    total_length: usize,
-    output_channels: usize,
-    apply_fader: bool,
-    has_solo: bool,
-    solo_ancestor: bool,
-) -> io::Result<Vec<f32>> {
-    let output_channels = output_channels.max(1);
-    let mut mixed = vec![0.0_f32; total_length * output_channels];
-    let by_name: HashMap<&str, &ExportTrack> = tracks
-        .iter()
-        .map(|track| (track.name.as_str(), track))
-        .collect();
-    let mut children_map: HashMap<&str, Vec<&str>> = HashMap::new();
-    for track in tracks {
-        if let Some(parent) = track.parent_track.as_deref() {
-            children_map
-                .entry(parent)
-                .or_default()
-                .push(track.name.as_str());
-        }
-    }
-    // Stack entries: (track name, inside a soloed folder, inside a muted
-    // folder). A folder's solo/mute state applies to its whole subtree.
-    let folder_solo = folder.soloed || solo_ancestor;
-    let mut visited = HashSet::new();
-    let mut stack: Vec<(&str, bool, bool)> = children_map
-        .get(folder.name.as_str())
-        .into_iter()
-        .flatten()
-        .map(|&child| (child, folder_solo, folder.muted))
-        .collect();
-    while let Some((name, solo_ancestor, muted_ancestor)) = stack.pop() {
-        if !visited.insert(name) {
-            continue;
-        }
-        let Some(track) = by_name.get(name).copied() else {
-            continue;
-        };
-        let in_muted_folder = muted_ancestor || track.muted;
-        let child_solo = solo_ancestor || track.soloed;
-        if track.is_folder {
-            // Folders hold no clips; recurse so nested subfolders still
-            // contribute — e.g. a soloed grandchild under an unsoloed
-            // subfolder sounds during playback. The recursion covers the
-            // whole subtree, so its children are not pushed on this stack.
-            if in_muted_folder {
-                continue;
-            }
-            let sub_buffer = mix_folder_descendants(
-                track,
-                tracks,
-                session_root,
-                total_length,
-                track.output_ports.max(1),
-                apply_fader,
-                has_solo,
-                child_solo,
-            )?;
-            accumulate_ports(
-                &mut mixed,
-                &sub_buffer,
-                total_length,
-                output_channels,
-                track.output_ports.max(1),
-            );
-        } else {
-            if let Some(children) = children_map.get(name) {
-                for &child in children {
-                    stack.push((child, child_solo, in_muted_folder));
-                }
-            }
-            if in_muted_folder || (has_solo && !track.soloed && !solo_ancestor) {
-                continue;
-            }
-            let track_channels = track.output_ports.max(1);
-            let track_buffer = mix_track_clips_to_channels(
-                &track.audio_clips,
-                session_root,
-                total_length,
-                track_channels,
-                track.level,
-                track.balance,
-                apply_fader,
-            )?;
-            accumulate_ports(
-                &mut mixed,
-                &track_buffer,
-                total_length,
-                output_channels,
-                track_channels,
-            );
-        }
-    }
-    if apply_fader {
-        let gains = channel_gains(output_channels, folder.level, folder.balance, true);
-        for frame in 0..total_length {
-            let base = frame * output_channels;
-            for (ch, gain) in gains.iter().enumerate() {
-                mixed[base + ch] *= gain;
-            }
-        }
-    }
-    Ok(mixed)
-}
-
-/// Add `src` into `dst` one output port at a time: source port *i* feeds
-/// destination port *i* for the ports both buffers have in common.
-fn accumulate_ports(
-    dst: &mut [f32],
-    src: &[f32],
-    total_length: usize,
-    dst_channels: usize,
-    src_channels: usize,
-) {
-    let common = dst_channels.min(src_channels);
-    for frame in 0..total_length {
-        let dst_base = frame * dst_channels;
-        let src_base = frame * src_channels;
-        for ch in 0..common {
-            dst[dst_base + ch] += src[src_base + ch];
-        }
-    }
-}
-
-fn mix_clip_into_buffer(
-    clip: &AudioClipData,
-    session_root: &Path,
-    mixed: &mut [f32],
-    total_length: usize,
-    output_channels: usize,
-    channel_gains: &[f32],
-) -> io::Result<()> {
-    if clip.muted {
-        return Ok(());
-    }
-    if !clip.grouped_clips.is_empty() {
-        for child in &clip.grouped_clips {
-            mix_clip_into_buffer(
-                child,
-                session_root,
-                mixed,
-                total_length,
-                output_channels,
-                channel_gains,
-            )?;
-        }
-        return Ok(());
-    }
-    let clip_path = resolve_audio_clip_path(clip, session_root);
-    let (samples, clip_channels, _) =
-        maolan_engine::audio_codec::decode_audio_to_f32_interleaved_sync(&clip_path)?;
-    if samples.is_empty() {
-        return Ok(());
-    }
-    let clip_frames = samples.len() / clip_channels;
-    let offset_frame = clip.offset.min(clip_frames);
-    let length_frames = clip.length.min(clip_frames.saturating_sub(offset_frame));
-    for frame_idx in 0..length_frames {
-        let src_frame = offset_frame + frame_idx;
-        let dst_frame = clip.start + frame_idx;
-        if dst_frame >= total_length {
-            break;
-        }
-        let src_idx = src_frame * clip_channels;
-        let dst_idx = dst_frame * output_channels;
-        for out_ch in 0..output_channels {
-            let source_sample = if clip_channels == 1 {
-                samples[src_idx]
-            } else {
-                samples[src_idx + out_ch.min(clip_channels.saturating_sub(1))]
-            };
-            mixed[dst_idx + out_ch] += source_sample * channel_gains[out_ch];
-        }
-    }
-    Ok(())
-}
-
-fn resolve_audio_clip_path(clip: &AudioClipData, session_root: &Path) -> PathBuf {
-    let name = clip
-        .preview_name
-        .as_ref()
-        .or(clip.source_name.as_ref())
-        .unwrap_or(&clip.name);
-    let path = PathBuf::from(name);
-    if path.is_absolute() {
-        path
-    } else {
-        session_root.join(path)
     }
 }
 
@@ -1080,194 +743,39 @@ fn apply_export_normalization(
 }
 
 #[cfg(test)]
-mod folder_stem_tests {
+mod export_range_tests {
     use super::*;
-    use crate::cli::support::ExportSessionData;
 
-    fn folder_stem_session(clip_name: &str) -> ExportSessionData {
-        ExportSessionData {
-            tracks: vec![
-                ExportTrack {
-                    name: "folder".to_string(),
-                    level: -6.0,
-                    balance: 0.0,
-                    muted: false,
-                    soloed: false,
-                    output_ports: 2,
-                    is_folder: true,
-                    parent_track: None,
-                    audio_clips: vec![],
-                },
-                ExportTrack {
-                    name: "child".to_string(),
-                    level: 0.0,
-                    balance: 0.0,
-                    muted: false,
-                    soloed: false,
-                    output_ports: 2,
-                    is_folder: false,
-                    parent_track: Some("folder".to_string()),
-                    audio_clips: vec![AudioClipData {
-                        name: clip_name.to_string(),
-                        start: 0,
-                        length: 4410,
-                        offset: 0,
-                        ..Default::default()
-                    }],
-                },
-            ],
-            connections: vec![],
-        }
+    #[test]
+    fn selected_export_range_uses_session_transport_ranges() {
+        let session = ExportSessionData {
+            session_range: Some((10, 20)),
+            loop_range: Some((30, 50)),
+            punch_range: Some((60, 90)),
+            ..Default::default()
+        };
+        let mut settings = ExportSettings::new(48_000, 2);
+        settings.export_range = ExportRange::Loop;
+        assert_eq!(
+            selected_export_range(&session, &settings, 100).expect("loop range"),
+            (30, 50)
+        );
+        settings.export_range = ExportRange::All;
+        assert_eq!(
+            selected_export_range(&session, &settings, 100).expect("all range"),
+            (0, 100)
+        );
     }
 
-    fn stem_settings(render_mode: ExportRenderMode) -> ExportSettings {
-        let mut settings = ExportSettings::new(44_100, 2);
-        settings.format_flac = false;
-        settings.format_mp3 = false;
-        settings.format_ogg = false;
-        settings.bit_depth = ExportBitDepth::Float32;
-        settings.dither = ExportDither::None;
-        settings.render_mode = render_mode;
-        settings.master_limiter = false;
-        settings
-    }
-
-    fn nested_folder_session(clip_name: &str) -> ExportSessionData {
-        ExportSessionData {
-            tracks: vec![
-                ExportTrack {
-                    name: "folder".to_string(),
-                    level: 0.0,
-                    balance: 0.0,
-                    muted: false,
-                    soloed: false,
-                    output_ports: 2,
-                    is_folder: true,
-                    parent_track: None,
-                    audio_clips: vec![],
-                },
-                ExportTrack {
-                    name: "sub".to_string(),
-                    level: -6.0,
-                    balance: 0.0,
-                    muted: false,
-                    soloed: false,
-                    output_ports: 2,
-                    is_folder: true,
-                    parent_track: Some("folder".to_string()),
-                    audio_clips: vec![],
-                },
-                ExportTrack {
-                    name: "child".to_string(),
-                    level: 0.0,
-                    balance: 0.0,
-                    muted: false,
-                    soloed: false,
-                    output_ports: 2,
-                    is_folder: false,
-                    parent_track: Some("sub".to_string()),
-                    audio_clips: vec![AudioClipData {
-                        name: clip_name.to_string(),
-                        start: 0,
-                        length: 4410,
-                        offset: 0,
-                        ..Default::default()
-                    }],
-                },
-            ],
-            connections: vec![],
-        }
-    }
-
-    fn write_test_clip(dir: &Path) {
-        let clip_path = dir.join("clip.wav");
-        let samples = vec![0.5_f32; 4410 * 2];
-        maolan_engine::audio_codec::encode_audio_to_file(
-            &clip_path,
-            &samples,
-            2,
-            44_100,
-            maolan_engine::audio_codec::AudioEncodeFormat::Wav(
-                maolan_engine::audio_codec::WavBitDepth::Float32,
-            ),
-            maolan_engine::audio_codec::AudioDither::None,
-        )
-        .expect("encode test clip");
-    }
-
-    async fn assert_folder_stem(
-        dir: &Path,
-        session: &ExportSessionData,
-        stem_name: &str,
-        expected: f32,
-    ) {
-        let base = dir.join("export");
-        export_session(
-            session,
-            dir,
-            &base,
-            &stem_settings(stems_mode(stem_name)),
-            |_, _| {},
-        )
-        .await
-        .expect("stem export");
-        let stem_path = dir.join("export_stems").join(stem_name);
-        let (stem_samples, channels, _) =
-            maolan_engine::audio_codec::decode_audio_to_f32_interleaved_sync(&stem_path)
-                .expect("decode folder stem");
-        assert_eq!(channels, 2, "{stem_name} should stay stereo");
-        assert!(!stem_samples.is_empty(), "{stem_name} should not be empty");
-        for &sample in &stem_samples[..stem_samples.len().min(4410 * 2)] {
-            assert!(
-                (sample - expected).abs() < 1.0e-4,
-                "{stem_name}: sample {sample} != expected {expected}"
-            );
-        }
-    }
-
-    fn stems_mode(stem_name: &str) -> ExportRenderMode {
-        if stem_name.ends_with("_post.wav") {
-            ExportRenderMode::StemsPostFader
-        } else {
-            ExportRenderMode::StemsPreFader
-        }
-    }
-
-    #[tokio::test]
-    async fn folder_stem_contains_subtrack_mix() {
-        let dir =
-            std::env::temp_dir().join(format!("maolan_folder_stem_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create test session dir");
-        write_test_clip(&dir);
-
-        let session = folder_stem_session("clip.wav");
-        let expected = 0.5 * 10.0_f32.powf(-6.0 / 20.0);
-        assert_folder_stem(&dir, &session, "folder_post.wav", expected).await;
-        assert_folder_stem(&dir, &session, "folder_pre.wav", 0.5).await;
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn nested_folder_stem_applies_each_levels_fader_once() {
-        let dir = std::env::temp_dir().join(format!(
-            "maolan_nested_folder_stem_test_{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create test session dir");
-        write_test_clip(&dir);
-
-        let session = nested_folder_session("clip.wav");
-        // Only the subfolder's fader sits between the child and the top
-        // folder. A regression that walks the child twice (once per folder
-        // level) would add an extra un-faded copy and fail this.
-        let expected = 0.5 * 10.0_f32.powf(-6.0 / 20.0);
-        assert_folder_stem(&dir, &session, "folder_post.wav", expected).await;
-        assert_folder_stem(&dir, &session, "folder_pre.wav", 0.5).await;
-
-        let _ = fs::remove_dir_all(&dir);
+    #[test]
+    fn selected_export_range_rejects_missing_range() {
+        let session = ExportSessionData::default();
+        let mut settings = ExportSettings::new(48_000, 2);
+        settings.export_range = ExportRange::Loop;
+        let error = selected_export_range(&session, &settings, 100)
+            .expect_err("missing loop should fail")
+            .to_string();
+        assert!(error.contains("Loop"));
     }
 }
 

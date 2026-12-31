@@ -32,7 +32,7 @@ impl Maolan {
         progress_callback(0.0, Some("Analyzing tracks".to_string()));
         tokio::task::yield_now().await;
 
-        let (mut tracks, connections, total_length, selected_tracks) = {
+        let (mut tracks, total_length, selected_tracks) = {
             let state = state.read().expect("state lock poisoned");
             let mut max_length = 0_usize;
             let tracks_data: Vec<_> = state
@@ -47,23 +47,15 @@ impl Maolan {
                     max_length = max_length.max(track_max);
                     ExportTrackData {
                         name: track.name.clone(),
-                        level: track.level,
-                        balance: track.balance,
                         muted: track.muted,
                         soloed: track.soloed,
-                        output_ports: track.audio.outs.max(1),
                         is_folder: track.is_folder,
                         parent_track: track.parent_track.clone(),
                         clips: track.audio.clips.clone(),
                     }
                 })
                 .collect();
-            (
-                tracks_data,
-                state.connections.clone(),
-                max_length,
-                options.selected_tracks.clone(),
-            )
+            (tracks_data, max_length, options.selected_tracks.clone())
         };
 
         {
@@ -350,7 +342,7 @@ impl Maolan {
                     )));
                 }
 
-                if let Some(notify) = bounce_notify {
+                if let Some(ref notify) = bounce_notify {
                     let finished = loop {
                         notify.notified().await;
                         let outcome = options
@@ -380,185 +372,73 @@ impl Maolan {
                 "Stem export requires at least one selected track",
             ));
         }
-        progress_callback(0.1, Some("Loading and mixing tracks".to_string()));
-        tokio::task::yield_now().await;
         if matches!(render_mode, ExportRenderMode::Mixdown) {
-            let output_ports = if selected_hw_out_ports.is_empty() {
-                let mut routed_ports: Vec<usize> = connections
-                    .iter()
-                    .filter(|conn| conn.kind == Kind::Audio && conn.to_track == "hw:out")
-                    .map(|conn| conn.to_port)
-                    .collect();
-                routed_ports.sort_unstable();
-                routed_ports.dedup();
-                routed_ports
-            } else {
-                selected_hw_out_ports
+            let temp_path =
+                export_parent.join(format!(".maolan_mixdown_{}.wav", std::process::id()));
+            temp_bounce_files.push(temp_path.clone());
+            let stem = OfflineBounceStem {
+                track_name: maolan_engine::message::MIXDOWN_BOUNCE_TRACK_KEY.to_string(),
+                start_sample: range_start,
+                length_samples: range_end - range_start,
+                sample_rate: sample_rate.max(1) as u32,
+                limiter_ceiling: None,
+                automation_lanes: vec![],
+                apply_fader: true,
+                outputs: vec![OfflineStemOutput {
+                    path: temp_path.to_string_lossy().to_string(),
+                    format: maolan_engine::audio_codec::AudioEncodeFormat::Wav(
+                        maolan_engine::audio_codec::WavBitDepth::Float32,
+                    ),
+                    dither: maolan_engine::audio_codec::AudioDither::None,
+                }],
             };
-            if output_ports.is_empty() {
-                return Err(io::Error::other(
-                    "Mixdown export requires at least one selected hw:out port",
-                ));
+            progress_callback(0.05, Some("Rendering mixdown with engine".to_string()));
+            CLIENT
+                .send(EngineMessage::Request(Action::StemsOfflineBounce {
+                    stems: vec![stem],
+                    mixdown_hw_out_ports: Some(selected_hw_out_ports),
+                }))
+                .await
+                .map_err(|e| io::Error::other(format!("Failed to request mixdown: {e}")))?;
+            if let Some(ref notify) = bounce_notify {
+                loop {
+                    notify.notified().await;
+                    let outcome = options
+                        .stem_bounce_outcome
+                        .lock()
+                        .expect("stem bounce outcome lock poisoned");
+                    match &*outcome {
+                        StemBounceOutcome::Pending => continue,
+                        StemBounceOutcome::Canceled => {
+                            return Err(io::Error::other("Export cancelled"));
+                        }
+                        StemBounceOutcome::Failed(e) => {
+                            return Err(io::Error::other(format!("Mixdown render failed: {e}")));
+                        }
+                        StemBounceOutcome::Done(_) => break,
+                    }
+                }
             }
-            let output_channels = output_ports.len();
-            let normalize_params = ExportNormalizeParams {
-                mode: normalize_mode,
-                target_dbfs: normalize_target_dbfs,
-                target_lufs: normalize_target_lufs,
-                true_peak_dbtp: normalize_true_peak_dbtp,
-                tp_limiter: normalize_tp_limiter,
-                sample_rate,
-                output_channels,
-            };
-            let hw_out_channel_map: HashMap<usize, usize> = output_ports
-                .iter()
-                .enumerate()
-                .map(|(channel_idx, port)| (*port, channel_idx))
-                .collect();
-            let track_map: HashMap<String, ExportTrackData> =
-                tracks.iter().map(|t| (t.name.clone(), t.clone())).collect();
-            let mut mixed_buffer = vec![0.0_f32; total_length * output_channels];
-            for (track_idx, track) in tracks.iter().enumerate() {
-                if track.muted || (has_solo && !track.soloed) {
-                    continue;
-                }
-                let track_progress_start = 0.1 + (track_idx as f32 / tracks.len() as f32) * 0.7;
-                let track_progress_span = 0.7 / tracks.len() as f32;
-                progress_callback(
-                    track_progress_start,
-                    Some(format!("Processing track: {}", track.name)),
-                );
-                tokio::task::yield_now().await;
-                let mut routed_ports: Vec<(usize, usize)> = Vec::new();
-                for source_port in 0..track.output_ports {
-                    let mut visited = HashSet::new();
-                    for hw_out_port in Self::reachable_hw_out_ports(
-                        &track.name,
-                        source_port,
-                        &connections,
-                        &track_map,
-                        &mut visited,
-                    ) {
-                        if let Some(&dest_channel) = hw_out_channel_map.get(&hw_out_port) {
-                            routed_ports.push((source_port, dest_channel));
-                        }
-                    }
-                }
-                routed_ports.sort_unstable();
-                routed_ports.dedup();
-                if routed_ports.is_empty() {
-                    continue;
-                }
-                let track_buffer = Self::mix_track_clips_to_channels(
-                    &track.clips,
-                    session_root,
-                    total_length,
-                    track.output_ports,
-                    track.level,
-                    track.balance,
-                    true,
-                )?;
-                let valid_ports: Vec<(usize, usize)> = routed_ports
-                    .into_iter()
-                    .filter(|(s, _)| *s < track.output_ports)
-                    .collect();
-                let is_identity = output_channels == track.output_ports
-                    && valid_ports.len() == output_channels
-                    && valid_ports.iter().all(|(s, d)| s == d)
-                    && valid_ports.iter().map(|(s, _)| *s).max()
-                        == Some(output_channels.saturating_sub(1));
-                if is_identity {
-                    maolan_engine::simd::add_inplace(&mut mixed_buffer, &track_buffer);
-                } else if valid_ports.len() == 1 {
-                    let (source_port, dest_channel) = valid_ports[0];
-                    let mut mixed_idx = dest_channel;
-                    let mut track_idx = source_port;
-                    for _ in 0..total_length {
-                        mixed_buffer[mixed_idx] += track_buffer[track_idx];
-                        mixed_idx += output_channels;
-                        track_idx += track.output_ports;
-                    }
-                } else {
-                    let is_stereo_swap = output_channels == 2
-                        && track.output_ports == 2
-                        && valid_ports.len() == 2
-                        && valid_ports[0] == (0, 1)
-                        && valid_ports[1] == (1, 0);
-                    if is_stereo_swap {
-                        // Hand-rolled SSE rather than `fearless_simd`: the
-                        // adjacent-pair lane shuffle (`0xB1`) has no portable
-                        // equivalent in fearless_simd 1.x, and expressing it
-                        // through deinterleave/interleave would need scratch
-                        // buffers in this accumulation hot path.
-                        #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-                        unsafe {
-                            #[cfg(target_arch = "x86")]
-                            use std::arch::x86::*;
-                            #[cfg(target_arch = "x86_64")]
-                            use std::arch::x86_64::*;
-                            let mut frame = 0;
-                            let end = total_length.saturating_sub(3);
-                            while frame < end {
-                                let t1 = _mm_loadu_ps(track_buffer.as_ptr().add(frame * 2));
-                                let t2 = _mm_loadu_ps(track_buffer.as_ptr().add(frame * 2 + 4));
-                                let shuffled1 = _mm_shuffle_ps(t1, t1, 0xB1);
-                                let shuffled2 = _mm_shuffle_ps(t2, t2, 0xB1);
-                                let m1 = _mm_loadu_ps(mixed_buffer.as_ptr().add(frame * 2));
-                                let m2 = _mm_loadu_ps(mixed_buffer.as_ptr().add(frame * 2 + 4));
-                                _mm_storeu_ps(
-                                    mixed_buffer.as_mut_ptr().add(frame * 2),
-                                    _mm_add_ps(m1, shuffled1),
-                                );
-                                _mm_storeu_ps(
-                                    mixed_buffer.as_mut_ptr().add(frame * 2 + 4),
-                                    _mm_add_ps(m2, shuffled2),
-                                );
-                                frame += 4;
-                            }
-                            for frame in frame..total_length {
-                                let track_base = frame * 2;
-                                let mixed_base = frame * 2;
-                                mixed_buffer[mixed_base + 1] += track_buffer[track_base];
-                                mixed_buffer[mixed_base] += track_buffer[track_base + 1];
-                            }
-                        }
-                        #[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
-                        {
-                            for frame in 0..total_length {
-                                let track_base = frame * 2;
-                                let mixed_base = frame * 2;
-                                mixed_buffer[mixed_base + 1] += track_buffer[track_base];
-                                mixed_buffer[mixed_base] += track_buffer[track_base + 1];
-                            }
-                        }
-                    } else {
-                        for (source_port, dest_channel) in &valid_ports {
-                            let mut mixed_idx = *dest_channel;
-                            let mut track_idx = *source_port;
-                            for _ in 0..total_length {
-                                mixed_buffer[mixed_idx] += track_buffer[track_idx];
-                                mixed_idx += output_channels;
-                                track_idx += track.output_ports;
-                            }
-                        }
-                    }
-                }
-                progress_callback(
-                    track_progress_start + track_progress_span,
-                    Some(format!("Finished: {}", track.name)),
-                );
-                tokio::task::yield_now().await;
-            }
-            mixed_buffer =
-                Self::crop_export_range(&mixed_buffer, range_start, range_end, output_channels);
+            let (mut mixed_buffer, output_channels, decoded_rate) =
+                decode_audio_to_f32_interleaved_sync(&temp_path)?;
             if realtime_fallback {
                 progress_callback(0.82, Some("Real-time fallback pacing".to_string()));
-                let seconds = (total_length as f64 / sample_rate.max(1) as f64).max(0.0);
+                let seconds = (range_end - range_start) as f64 / sample_rate.max(1) as f64;
                 tokio::time::sleep(Duration::from_secs_f64(seconds)).await;
             }
-
             if normalize {
-                Self::apply_export_normalization(&mut mixed_buffer, normalize_params)?;
+                Self::apply_export_normalization(
+                    &mut mixed_buffer,
+                    ExportNormalizeParams {
+                        mode: normalize_mode,
+                        target_dbfs: normalize_target_dbfs,
+                        target_lufs: normalize_target_lufs,
+                        true_peak_dbtp: normalize_true_peak_dbtp,
+                        tp_limiter: normalize_tp_limiter,
+                        sample_rate: decoded_rate as i32,
+                        output_channels,
+                    },
+                )?;
             }
             if master_limiter {
                 let ceiling_amp = 10.0_f32
@@ -567,19 +447,12 @@ impl Maolan {
                 maolan_engine::simd::clamp_inplace(&mut mixed_buffer, -ceiling_amp, ceiling_amp);
             }
             let base_path = Self::export_base_path(export_path.to_path_buf());
-            let write_span = 0.1 / export_formats.len().max(1) as f32;
-            for (format_idx, format) in export_formats.iter().enumerate() {
-                let write_progress = 0.9 + write_span * format_idx as f32;
-                progress_callback(
-                    write_progress.clamp(0.0, 0.99),
-                    Some(format!("Writing {} ({bit_depth})", format)),
-                );
-                tokio::task::yield_now().await;
+            for format in &export_formats {
                 let out_path = base_path.with_extension(Self::export_format_extension(*format));
                 Self::write_export_audio(ExportWriteRequest {
                     export_path: &out_path,
                     mixed_buffer: &mixed_buffer,
-                    sample_rate,
+                    sample_rate: decoded_rate as i32,
                     output_channels,
                     bit_depth,
                     dither,
@@ -587,7 +460,6 @@ impl Maolan {
                 })?;
             }
             progress_callback(1.0, Some("Complete".to_string()));
-
             for path in &temp_bounce_files {
                 let _ = fs::remove_file(path);
             }
