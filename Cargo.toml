@@ -64,10 +64,10 @@ fearless_simd = { version = "1.4.0", features = ["force_support_fallback"] }
 fearless_simd_macros = "0.1"
 hf-hub = { version = "1.0.0", default-features = false, features = ["blocking", "rustls-tls"] }
 maolan-editor = { version = "0.1.11", default-features = false, features = ["embedded"] }
-maolan-engine = { version = "0.4.47", features = ["audio", "midi", "mixosc", "plugins"] }
+maolan-engine = { version = "0.4.48", features = ["audio", "midi", "mixosc", "plugins"] }
 maolan-generate = "0.0.26"
 maolan-pitch = "0.0.4"
-maolan-plugin-host = "0.1.5"
+maolan-plugin-host = "0.1.6"
 maolan-vespa = "0.0.1"
 maolan-vocal = "0.0.7"
 maolan-widgets = "0.1.14"
