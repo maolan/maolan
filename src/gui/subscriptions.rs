@@ -7,8 +7,8 @@ use crate::{
     message::Message,
     ui_timing::{
         METER_IDLE_UPDATE_INTERVAL, METER_UPDATE_INTERVAL, PLAYBACK_UI_UPDATE_INTERVAL,
-        PLAYHEAD_MAX_UPDATE_INTERVAL, RECORDING_PREVIEW_PEAKS_UPDATE_INTERVAL,
-        RECORDING_PREVIEW_UPDATE_INTERVAL, playhead_update_interval,
+        RECORDING_PREVIEW_PEAKS_UPDATE_INTERVAL, RECORDING_PREVIEW_UPDATE_INTERVAL,
+        playhead_update_interval,
     },
 };
 use maolan_engine::message::Message as EngineMessage;
@@ -267,15 +267,15 @@ impl Maolan {
             || self.transport.live_session_playing
         {
             // Redrawing is whole-window in iced, so the tick rate is the
-            // redraw rate: fire it only as often as the playhead actually
-            // moves a pixel, and barely at all when no playhead is visible.
+            // redraw rate. Use the transport cadence unless the visible
+            // playhead needs faster updates for smooth movement.
             let playback_tick_interval = {
                 let pps = self.pixels_per_sample().max(1.0e-6) as f64;
                 let rate = self.transport.playback_rate_hz.max(1.0);
                 match &current_view {
                     crate::state::View::Workspace => {
                         if !self.ui.tracks_visible && !self.ui.editor_visible {
-                            PLAYHEAD_MAX_UPDATE_INTERVAL
+                            PLAYBACK_UI_UPDATE_INTERVAL
                         } else if self.ui.editor_visible {
                             let origin = self.ui.editor_scroll_origin_samples as f64;
                             let visible = self.editor_visible_samples() as f64;
@@ -286,7 +286,7 @@ impl Maolan {
                             if sample >= origin - margin && sample <= origin + visible + margin {
                                 playhead_update_interval(pps, rate)
                             } else {
-                                PLAYHEAD_MAX_UPDATE_INTERVAL
+                                PLAYBACK_UI_UPDATE_INTERVAL
                             }
                         } else {
                             playhead_update_interval(pps, rate)
